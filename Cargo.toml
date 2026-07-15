@@ -1,0 +1,80 @@
+[package]
+name = "aspose-cells-foss-rust"
+version = "26.7.0"
+edition = "2021"
+description = "Pure-Rust, open-source library to read and write Excel .xlsx workbooks with an Aspose.Cells-compatible API."
+license = "MIT"
+readme = "README.md"
+repository = "https://github.com/aspose-cells-foss/Aspose.Cells-FOSS-for-Rust"
+homepage = "https://github.com/aspose-cells-foss/Aspose.Cells-FOSS-for-Rust"
+keywords = ["xlsx", "excel", "spreadsheet", "ooxml", "aspose"]
+categories = ["parser-implementations", "encoding"]
+
+[lib]
+name = "aspose_cells_foss_rust"
+path = "src/lib.rs"
+
+[dependencies]
+chrono = "0.4"
+zip = "0.6"
+sha2 = "0.10"
+base64 = "0.22"
+serde_json = "1"
+roxmltree = "0.20"
+getrandom = "0.3"
+
+[[bin]]
+name = "sample_basic"
+path = "samples/basic.rs"
+
+[[bin]]
+name = "sample_loading"
+path = "samples/loading.rs"
+
+[[bin]]
+name = "sample_styles"
+path = "samples/styles.rs"
+
+[[bin]]
+name = "sample_worksheet_settings"
+path = "samples/worksheet_settings.rs"
+
+[[bin]]
+name = "sample_validations"
+path = "samples/validations.rs"
+
+[[bin]]
+name = "sample_conditional_formatting"
+path = "samples/conditional_formatting.rs"
+
+[[bin]]
+name = "sample_hyperlinks_and_names"
+path = "samples/hyperlinks_and_names.rs"
+
+[[bin]]
+name = "sample_page_settings"
+path = "samples/pagesetup.rs"
+
+[[bin]]
+name = "sample_comments"
+path = "samples/comments.rs"
+
+[[bin]]
+name = "sample_charts"
+path = "samples/charts.rs"
+
+[[bin]]
+name = "sample_list_objects"
+path = "samples/list_objects.rs"
+
+[[bin]]
+name = "sample_pictures"
+path = "samples/pictures.rs"
+
+[[bin]]
+name = "sample_document_properties"
+path = "samples/document_properties.rs"
+
+[[bin]]
+name = "sample_shapes"
+path = "samples/shapes.rs"

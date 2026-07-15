@@ -1,0 +1,23 @@
+#[derive(Default, Clone, PartialEq)]
+pub enum FillPatternKind {
+    #[default]
+    None,
+    Solid,
+    MediumGray,
+    DarkGray,
+    Gray125,
+    Gray0625,
+    DarkHorizontal,
+    DarkVertical,
+    DarkDown,
+    DarkUp,
+    DarkGrid,
+    DarkTrellis,
+    LightHorizontal,
+    LightVertical,
+    LightDown,
+    LightUp,
+    LightGrid,
+    LightTrellis,
+}
+

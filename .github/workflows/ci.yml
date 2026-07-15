@@ -1,0 +1,72 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  # Formatting is platform-independent, so run it once.
+  fmt:
+    name: Rustfmt
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - run: cargo fmt --all --check
+
+  # Build, lint, test, and bench on every supported platform.
+  build-and-test:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux x64
+            os: ubuntu-latest
+          - name: Windows x64
+            os: windows-latest
+          - name: macOS ARM
+            os: macos-14
+          - name: macOS x64
+            os: macos-13
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: cargo check
+        run: cargo check --all-targets
+
+      - name: cargo clippy
+        run: cargo clippy --all-targets
+
+      - name: cargo test
+        run: cargo test --all-targets
+
+      - name: sample_basic smoke test
+        if: matrix.os == 'ubuntu-latest'
+        run: cargo run --bin sample_basic
+
+      - name: sample_loading smoke test
+        if: matrix.os == 'ubuntu-latest'
+        run: cargo run --bin sample_loading
+
+      - name: sample_styles smoke test
+        if: matrix.os == 'ubuntu-latest'
+        run: cargo run --bin sample_styles
+
+      - name: cargo bench
+        run: cargo bench
