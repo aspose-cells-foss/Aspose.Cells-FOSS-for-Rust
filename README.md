@@ -1,6 +1,10 @@
 # Aspose.Cells FOSS for Rust
 
+<<<<<<< HEAD
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE.txt) [![Rust Edition](https://img.shields.io/badge/Rust-2024%20edition-orange.svg)](Cargo.toml)
+=======
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE.txt) [![Rust Edition](https://img.shields.io/badge/Rust-2021%20edition-orange.svg)](Cargo.toml)
+>>>>>>> 1a6004af47b1ef15385f9d36d381a8172428cc7e
 
 [![Aspose.Cells FOSS for Rust](https://products.aspose.org/media/cells/rust/banner-readme.png)](https://products.aspose.org/cells/rust/)
 
@@ -12,8 +16,12 @@ programs with no proprietary runtime, no Microsoft Office installation, and no e
 Aspose dependency. The OOXML packaging — ZIP container, relationships, shared strings,
 styles, worksheet XML, and charts — is implemented from scratch on top of a small set of
 general-purpose crates: `zip` (package container), `roxmltree` (XML parsing), `chrono`
+<<<<<<< HEAD
 (date/time), `sha2` / `base64` / `getrandom` (protection hashing), and `office-crypto`
 (for workbooks encrypted with Excel's default password).
+=======
+(date/time), `sha2` / `base64` / `getrandom` (protection hashing), and `serde_json`.
+>>>>>>> 1a6004af47b1ef15385f9d36d381a8172428cc7e
 
 ## Navigation
 
@@ -69,15 +77,25 @@ flowchart TD
 
 - Create a new `Workbook` with `Workbook::new` (starts with one sheet, `"Sheet1"`), or
   load an existing `.xlsx` file from a path (`Workbook::load_xlsx`), a stream
+<<<<<<< HEAD
   (`load_xlsx_from_stream`), or in-memory bytes (`load_xlsx_from_bytes`) — with
   `LoadOptions` for format selection and `LoadDiagnostics` for reported issues.
+=======
+  (`load_xlsx_from_stream`), or in-memory bytes (`load_xlsx_from_bytes`) — with defensive
+  repair options via `LoadOptions` (`try_repair_package`, `try_repair_xml`) and structured
+  `LoadDiagnostics` for the issues found along the way.
+>>>>>>> 1a6004af47b1ef15385f9d36d381a8172428cc7e
 - Manage worksheets through `WorksheetsMut` / `Worksheets` (add, look up by index or
   name, active-sheet state) and `Worksheet` (name, visibility, tab color, gridlines,
   zoom, right-to-left layout, and protection).
 - Read and write typed cell values through `Cell` / `CellMut` — `put_value_string`,
   `put_value_i32`, `put_value_bool`, `put_value_decimal`, `put_value_date_time` —
   addressed by A1 name (`get`) or row/column index (`get_by_index`), and enter formulas
+<<<<<<< HEAD
   with cached results by writing the value first and then calling `put_formula`.
+=======
+  with cached results via `put_formula_with_cached_value`.
+>>>>>>> 1a6004af47b1ef15385f9d36d381a8172428cc7e
 - Apply cell styling through `CellStyle` with `Font`, `Fill`, and `Borders`, targeted
   updates via `StyleFlag`, and custom `NumberFormat` strings.
 - Size and organize rows, columns, and merged cell areas through `Rows` / `Columns` and `Cells`.
@@ -92,8 +110,13 @@ flowchart TD
 - Build structured Excel tables with `ListObject` (table styles, totals), auto-filters
   with `AutoFilter`, and compact in-cell trend charts with `SparklineGroup`.
 - Attach hyperlinks (`Hyperlink`), workbook- and sheet-scoped defined names
+<<<<<<< HEAD
   (`DefinedName`), and cell comments (`Comment`) with author, note, visibility, box
   position, and sizing controls (`CommentShape`).
+=======
+  (`DefinedName`), and cell comments (`Comment`) with author, note, and visibility
+  control.
+>>>>>>> 1a6004af47b1ef15385f9d36d381a8172428cc7e
 - Read and write core and extended document properties (`DocumentProperties`,
   `ExtendedDocumentProperties`) and configure print and page layout through `PageSetup`
   (paper size, orientation, margins, page breaks) and `FreezePane`.
@@ -119,7 +142,11 @@ aspose-cells-foss-rust = { path = "../Aspose.Cells-FOSS-for-Rust" }
 ```
 
 The package name is `aspose-cells-foss-rust`; the library is imported as
+<<<<<<< HEAD
 `aspose_cells_foss_rust`. Requires Rust 1.88 or newer (2024 edition).
+=======
+`aspose_cells_foss_rust`. Requires a recent stable Rust toolchain (2021 edition or later).
+>>>>>>> 1a6004af47b1ef15385f9d36d381a8172428cc7e
 No proprietary Aspose runtime and no Microsoft Office installation is required.
 
 To build the library directly from a clone:
@@ -140,11 +167,19 @@ cargo build
 - `chrono` 0.4 — date/time handling for cell values and formulas.
 - `sha2` 0.10, `base64` 0.22, `getrandom` 0.3 — hashing and encoding used by document
   protection features.
+<<<<<<< HEAD
 - `office-crypto` 0.4 — loads supported workbooks encrypted with Excel's default password.
 
 ### Native and System Requirements
 
 - Requires Rust 1.88 or newer (2024 edition).
+=======
+- `serde_json` 1 — JSON support for diagnostics and serialization helpers.
+
+### Native and System Requirements
+
+- Requires a recent stable Rust toolchain (2021 edition or later).
+>>>>>>> 1a6004af47b1ef15385f9d36d381a8172428cc7e
 
 ## Quick Start
 
@@ -189,6 +224,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 More real, runnable examples are collected below — see [`samples/`](samples/) and
 [`samples/README.md`](samples/README.md) for the complete set.
 
+<<<<<<< HEAD
 ### Load XLSX Files With Options
 
 Use `LoadOptions` to select the file format and inspect the load diagnostics.
@@ -198,6 +234,17 @@ the current loader does not use them to control repairs.
 ```rust
 let options = LoadOptions {
     load_format: LoadFormat::Xlsx,
+=======
+### Load XLSX Files With Repair Options
+
+Open workbooks defensively with `LoadOptions` repair flags and inspect structured load
+diagnostics:
+
+```rust
+let options = LoadOptions {
+    try_repair_package: true,
+    try_repair_xml: true,
+>>>>>>> 1a6004af47b1ef15385f9d36d381a8172428cc7e
     ..LoadOptions::default()
 };
 
@@ -342,8 +389,13 @@ The primary entry point is `Workbook`, which owns a `Worksheets` / `WorksheetsMu
 collection of `Worksheet` objects. Each `Worksheet` exposes its cells through
 `get_cells()` / `get_cells_mut()`, returning a `Cells` / `CellsMut` accessor used for
 individual `Cell` / `CellMut` access, row/column collections, and merged ranges. The
+<<<<<<< HEAD
 tables below list the public structs, enumerations, traits, and aliases exported
 by the crate.
+=======
+public API surface includes 213 public types, summarized in the module-grouped table
+below.
+>>>>>>> 1a6004af47b1ef15385f9d36d381a8172428cc7e
 
 <details>
 <summary>View the Complete Public API Surface</summary>
@@ -354,6 +406,7 @@ by the crate.
 
 | Struct | Description |
 |---|---|
+<<<<<<< HEAD
 | `AutoFilter` | Represents auto filter. |
 | `AutoFilterColorFilter` | Represents auto filter color filter. |
 | `AutoFilterCustomFilter` | Represents auto filter custom filter. |
@@ -369,20 +422,65 @@ by the crate.
 | `Cell` | Represents a single worksheet cell and exposes value, formula, and style operations. |
 | `CellArea` | Represents cell area. |
 | `CellMut` | Represents a single worksheet cell and exposes value, formula, and style operations. |
+=======
+| `AlignmentValue` | Struct with 1 method. |
+| `AutoFilter` | Represents auto filter. |
+| `AutoFilterColorFilter` | Represents auto filter color filter. |
+| `AutoFilterColorFilterModel` | Struct with 1 method. |
+| `AutoFilterCustomFilter` | Represents auto filter custom filter. |
+| `AutoFilterCustomFilterCollection` | Represents a collection of auto filter custom filter objects. |
+| `AutoFilterCustomFilterModel` | Struct extending Default. |
+| `AutoFilterDynamicFilter` | Represents auto filter dynamic filter. |
+| `AutoFilterDynamicFilterModel` | Struct with 1 method. |
+| `AutoFilterModel` | Struct with 2 methods. |
+| `AutoFilterSortCondition` | Represents auto filter sort condition. |
+| `AutoFilterSortConditionCollection` | Represents a collection of auto filter sort condition objects. |
+| `AutoFilterSortConditionModel` | Struct extending Default. |
+| `AutoFilterSortState` | Represents auto filter sort state. |
+| `AutoFilterSortStateModel` | Struct with 2 methods. |
+| `AutoFilterTop10` | Represents auto filter top10. |
+| `AutoFilterTop10Model` | Struct with 1 method. |
+| `Border` | Represents border. |
+| `BorderSideValue` | Struct with 1 method. |
+| `Borders` | Represents borders. |
+| `BordersValue` | Struct with 1 method. |
+| `CalculationProperties` | Represents calculation properties. |
+| `CalculationPropertiesModel` | Struct with 2 methods. |
+| `Cell` | Represents a single worksheet cell and exposes value, formula, and style operations. |
+| `CellArea` | Represents cell area. |
+| `CellFormatValue` | Struct extending Default. |
+| `CellMut` | Represents a single worksheet cell and exposes value, formula, and style operations. |
+| `CellRange` | Struct with 2 properties. |
+| `CellRecord` | Struct extending Default. |
+| `CellRef` | Struct with 2 properties. |
+>>>>>>> 1a6004af47b1ef15385f9d36d381a8172428cc7e
 | `CellStyle` | Represents a mutable cell style facade that can be applied to one or more cells. |
 | `Cells` | Provides access to worksheet cells, rows, columns, and merged ranges. |
 | `CellsException` | Represents an error that occurs during cells. |
 | `CellsMut` | Provides access to worksheet cells, rows, columns, and merged ranges. |
 | `Chart` | Represents a chart embedded in a worksheet. |
 | `ChartCollection` | Represents collection of charts on a worksheet. |
+<<<<<<< HEAD
 | `Color` | Represents color. |
 | `Column` | Represents column. |
 | `ColumnMut` | Represents column. |
 | `ColumnProperties` | Specifies column width and visibility. |
+=======
+| `ChartCompanionFile` | Struct extending Default. |
+| `ChartModel` | Struct extending Default. |
+| `ChartXmlTemplates` | Struct with 24 methods. |
+| `Color` | Represents color. |
+| `ColorValue` | Struct with 2 methods and 4 properties. |
+| `Column` | Represents column. |
+| `ColumnMut` | Represents column. |
+| `ColumnProperties` | Encapsulates a single worksheet and its supported v0.1 worksheet features. |
+| `ColumnRangeModel` | Struct extending Default. |
+>>>>>>> 1a6004af47b1ef15385f9d36d381a8172428cc7e
 | `Columns` | Represents a collection of column objects. |
 | `ColumnsMut` | Represents a collection of column objects. |
 | `Comment` | Represents a worksheet comment (legacy note) anchored to a single cell. |
 | `CommentCollection` | Represents the collection of comments (legacy notes) on a worksheet. |
+<<<<<<< HEAD
 | `CommentShape` | Provides access to a comment box's position and size. |
 | `ConditionalFormattingCollection` | Represents a collection of conditional formatting objects. |
 | `CoreDocumentProperties` | Represents core document properties. |
@@ -416,15 +514,96 @@ by the crate.
 | `Row` | Represents row. |
 | `RowMut` | Represents row. |
 | `RowProperties` | Specifies row height and visibility. |
+=======
+| `CommentModel` | Struct extending Default. |
+| `ConditionalFormattingCollection` | Represents a collection of conditional formatting objects. |
+| `ConditionalFormattingModel` | Struct extending Debug. |
+| `CoreDocumentProperties` | Represents core document properties. |
+| `CoreDocumentPropertiesModel` | Struct with 2 methods. |
+| `DefinedName` | Represents defined name. |
+| `DefinedNameCollection` | Represents a collection of defined name objects. |
+| `DefinedNameModel` | Struct extending Default. |
+| `DefinedNameUtility` | Struct with 5 methods. |
+| `DiagnosticBag` | Struct with 1 method and 1 property. |
+| `DiagnosticEntry` | Struct extending Default. |
+| `DisplayFormatSectionInfo` | Struct extending Default. |
+| `DisplayTextDateFormatSupport` | Struct with 17 methods. |
+| `DisplayTextFormatter` | Struct with 2 methods. |
+| `DisplayTextFormatterSupport` | Struct with 16 methods. |
+| `DisplayTextLocaleSupport` | Struct with 4 methods. |
+| `DocumentProperties` | Represents document properties. |
+| `DocumentPropertiesModel` | Struct with 2 methods. |
+| `ExtendedDocumentProperties` | Represents extended document properties. |
+| `ExtendedDocumentPropertiesModel` | Struct with 2 methods. |
+| `ExternalLinkModel` | Struct extending Default. |
+| `Fill` | Represents a mutable cell style facade that can be applied to one or more cells. |
+| `FillValue` | Struct extending Default. |
+| `FilterColumn` | Represents filter column. |
+| `FilterColumnCollection` | Represents a collection of filter column objects. |
+| `FilterColumnModel` | Struct with 2 methods. |
+| `FilterValueCollection` | Represents a collection of filter value objects. |
+| `Font` | Represents font. |
+| `FontValue` | Struct with 1 method. |
+| `FormatCondition` | Represents format condition. |
+| `FormatConditionCollection` | Represents a collection of format condition objects. |
+| `FormatConditionModel` | Struct with 1 method. |
+| `FormulaException` | Represents an error that occurs during formula. |
+| `FreezePane` | Encapsulates a single worksheet and its supported v0.1 worksheet features. |
+| `Hyperlink` | Represents hyperlink. |
+| `HyperlinkCollection` | Encapsulates the hyperlinks defined for a worksheet. |
+| `HyperlinkModel` | Struct extending Default. |
+| `IListObjectOwner` | Struct extending Default. |
+| `IPackageReader` | Struct extending Default. |
+| `IPackageWriter` | Struct extending Default. |
+| `InvalidFileFormatException` | Represents an error that occurs during invalid file format. |
+| `ListColumn` | Represents a single column in an Excel table. |
+| `ListColumnCollection` | Represents the ordered collection of columns in an Excel table. |
+| `ListColumnModel` | Struct extending Default. |
+| `ListObject` | Represents an Excel table (structured reference / ListObject). |
+| `ListObjectCollection` | Represents the collection of Excel tables on a worksheet. |
+| `ListObjectModel` | Struct extending Default. |
+| `ListObjectSupport` | Struct with 12 methods. |
+| `LoadDiagnostics` | Represents load diagnostics. |
+| `LoadIssue` | Represents load issue. |
+| `LoadOptions` | Specifies how a workbook should be loaded. |
+| `MergeRegion` | Struct extending Default. |
+| `MissingPartException` | Struct extending Default. |
+| `NumberFormat` | Provides number format operations. |
+| `NumberFormatValue` | Struct with 1 method. |
+| `PackageLoadContext` | Struct extending Default. |
+| `PackageModel` | Struct extending Default. |
+| `PackagePartDescriptor` | Struct extending Default. |
+| `PackageStructureException` | Struct extending Default. |
+| `PackagingConventions` | Struct extending Default. |
+| `PageSetup` | Represents worksheet print and page-layout settings. |
+| `Picture` | Represents a picture (image) anchored to a worksheet. |
+| `PictureCollection` | Represents collection of pictures anchored to a worksheet. |
+| `PictureModel` | Struct extending Default. |
+| `ProtectionValue` | Struct with 1 method. |
+| `RelationshipDescriptor` | Struct extending Default. |
+| `RelationshipResolutionException` | RelationshipResolutionException is thrown when the library cannot resolve a package relationship during load or save. |
+| `Row` | Represents row. |
+| `RowModel` | Struct extending Default. |
+| `RowMut` | Represents row. |
+| `RowProperties` | Encapsulates a single worksheet and its supported v0.1 worksheet features. |
+>>>>>>> 1a6004af47b1ef15385f9d36d381a8172428cc7e
 | `Rows` | Represents a collection of row objects. |
 | `RowsMut` | Represents a collection of row objects. |
 | `SaveOptions` | Specifies how a workbook should be saved. |
 | `Shape` | Represents a drawing object (auto shape) anchored to a worksheet. |
 | `ShapeCollection` | Represents collection of drawing objects (shapes) on a worksheet. |
+<<<<<<< HEAD
+=======
+| `ShapeImageModel` | Struct extending Default. |
+| `ShapeModel` | Struct extending Default. |
+| `SharedStringRepository` | Struct with 3 methods and 2 properties. |
+| `SharedStringTableXmlMapper` | Struct with 2 methods. |
+>>>>>>> 1a6004af47b1ef15385f9d36d381a8172428cc7e
 | `SparklineGroup` | A sparkline group contains sparkline items that share type and settings. |
 | `SparklineGroupCollection` | Represents a collection of sparkline groups on a worksheet. |
 | `StyleException` | Represents an error that occurs during style. |
 | `StyleFlag` | Represents flags which indicate applied formatting properties. |
+<<<<<<< HEAD
 | `UnsupportedFeatureException` | Represents an error that occurs during unsupported feature. |
 | `Validation` | Represents validation. |
 | `ValidationCollection` | Represents a collection of validation objects. |
@@ -440,6 +619,52 @@ by the crate.
 | `WorksheetProtection` | Represents worksheet protection. |
 | `Worksheets` | Encapsulates the workbook's worksheets and active-sheet state. |
 | `WorksheetsMut` | Encapsulates the workbook's worksheets and active-sheet state. |
+=======
+| `StyleRepository` | Struct with 1 method. |
+| `StyleValue` | Struct with 1 method. |
+| `StyleValueSanitizer` | Struct with 3 methods. |
+| `StylesheetLoadContext` | Struct extending Default. |
+| `StylesheetSaveContext` | Struct with 2 methods and 2 properties. |
+| `StylesheetXmlMapper` | Struct with 2 methods. |
+| `UnsupportedFeatureException` | Represents an error that occurs during unsupported feature. |
+| `Validation` | Represents validation. |
+| `ValidationCollection` | Represents a collection of validation objects. |
+| `ValidationMessage` | Struct extending Default. |
+| `ValidationModel` | Struct with 1 method and 14 properties. |
+| `WarningInfo` | Represents warning info. |
+| `Workbook` | Represents the root spreadsheet object used to create, load, modify, and save an XLSX workbook. |
+| `WorkbookLoadException` | Represents an error that occurs during workbook load. |
+| `WorkbookModel` | Struct extending Default. |
+| `WorkbookProperties` | Represents workbook properties. |
+| `WorkbookPropertiesModel` | Struct with 2 methods. |
+| `WorkbookProtection` | Represents workbook protection. |
+| `WorkbookProtectionModel` | Struct with 2 methods. |
+| `WorkbookSaveException` | Represents an error that occurs during workbook save. |
+| `WorkbookSettings` | Represents workbook-level settings that affect date handling and display formatting. |
+| `WorkbookSettingsModel` | Struct extending Default. |
+| `WorkbookValidator` | Struct with 1 method. |
+| `WorkbookView` | Represents workbook view. |
+| `WorkbookViewModel` | Struct with 2 methods. |
+| `WorkbookXmlMapper` | Struct with 2 methods. |
+| `Worksheet` | Encapsulates a single worksheet and its supported v0.1 worksheet features. |
+| `WorksheetDefinedNamesState` | Struct extending Default. |
+| `WorksheetModel` | Struct extending Default. |
+| `WorksheetProtection` | Represents worksheet protection. |
+| `WorksheetProtectionModel` | Struct with 2 methods. |
+| `WorksheetViewModel` | Struct extending Default. |
+| `WorksheetXmlMapper` | Struct with 2 methods. |
+| `Worksheets` | Encapsulates the workbook's worksheets and active-sheet state. |
+| `WorksheetsMut` | Encapsulates the workbook's worksheets and active-sheet state. |
+| `XlsxWorkbookCommentsLoader` | Struct with 10 methods. |
+| `XlsxWorkbookDefinedNames` | Struct with 9 methods. |
+| `XlsxWorkbookPicturesLoader` | Struct with 40 methods. |
+| `XlsxWorkbookProperties` | Struct with 13 methods. |
+| `XlsxWorkbookStylesValueHelpers` | Struct with 9 methods. |
+| `XlsxWorkbookStylesXml` | Struct with 31 methods. |
+| `XlsxWorkbookWorksheetProtection` | Struct with 6 methods. |
+| `XlsxWorkbookWorksheetViews` | Struct with 12 methods. |
+| `XmlParsingException` | Struct extending Default. |
+>>>>>>> 1a6004af47b1ef15385f9d36d381a8172428cc7e
 
 #### Enumerations
 
@@ -447,15 +672,29 @@ by the crate.
 |---|---|
 | `AutoShapeType` | Specifies the type of an auto shape (preset geometry). |
 | `BorderLineStyle` | Represents border. |
+<<<<<<< HEAD
 | `BorderStyleType` | Specifies border style type. |
 | `CellObjectValue` | Represents a value passed to `CellMut::put_value_object()`. |
 | `CellValue` | Enum with 8 methods and 7 members. |
 | `CellValueType` | Specifies cell value type. |
 | `CellsError` | Represents an error returned by workbook and worksheet operations. |
+=======
+| `BorderStyle` | Enum with 14 members. |
+| `BorderStyleType` | Specifies border style type. |
+| `CellObjectValue` | Enum with 14 methods and 5 members. |
+| `CellValue` | Enum with 8 methods and 7 members. |
+| `CellValueKind` | Enum with 7 members. |
+| `CellValueType` | Specifies cell value type. |
+| `CellsError` | Enum with 9 methods and 10 members. |
+>>>>>>> 1a6004af47b1ef15385f9d36d381a8172428cc7e
 | `ChartType` | Specifies the chart type. |
 | `DateSystem` | Enum with 2 members. |
 | `DiagnosticSeverity` | Enum with 4 members. |
 | `FillPattern` | Specifies fill pattern. |
+<<<<<<< HEAD
+=======
+| `FillPatternKind` | Enum with 18 members. |
+>>>>>>> 1a6004af47b1ef15385f9d36d381a8172428cc7e
 | `FilterOperatorType` | Represents FilterOperatorType. |
 | `FontUnderlineType` | Enumerates font underline types. |
 | `FormatConditionType` | Specifies format condition type. |
@@ -463,20 +702,33 @@ by the crate.
 | `ImageType` | Represents the format of an image stored in a worksheet. |
 | `LoadFormat` | Specifies load format. |
 | `OperatorType` | Specifies operator type. |
+<<<<<<< HEAD
 | `PageOrientationType` | Specifies page orientation type. |
 | `PaperSizeType` | Specifies paper size type. |
 | `SaveFormat` | Specifies save format. |
+=======
+| `PageOrientation` | Enum with 1 method and 3 members. |
+| `PageOrientationType` | Specifies page orientation type. |
+| `PaperSizeType` | Specifies paper size type. |
+| `SaveFormat` | Specifies save format. |
+| `SheetVisibility` | SheetVisibility enum defines three visibility states: Visible, Hidden, and VeryHidden. |
+>>>>>>> 1a6004af47b1ef15385f9d36d381a8172428cc7e
 | `SparklineType` | Represents SparklineType. |
 | `TableStyleType` | Represents the built-in Excel table style types. |
 | `TargetModeType` | Specifies target mode type. |
 | `TotalsCalculation` | Represents the aggregation function shown in a table totals row cell. |
 | `ValidationAlertType` | Specifies validation alert type. |
+<<<<<<< HEAD
+=======
+| `ValidationMessageSeverity` | Enum with 3 members. |
+>>>>>>> 1a6004af47b1ef15385f9d36d381a8172428cc7e
 | `ValidationType` | Specifies validation type. |
 | `VerticalAlignment` | Enum with 5 members. |
 | `VisibilityType` | Specifies visibility type. |
 
 #### Traits
 
+<<<<<<< HEAD
 | Trait | Description |
 |---|---|
 | `IWarningCallback` | Defines a callback that receives load warnings. |
@@ -495,6 +747,12 @@ by the crate.
 | `WorksheetCollection` | Alias for `Worksheets`. |
 | `WorksheetCollectionMut` | Alias for `WorksheetsMut`. |
 
+=======
+| Class | Description |
+|---|---|
+| `IWarningCallback` | Defines a callback that receives load warnings. |
+
+>>>>>>> 1a6004af47b1ef15385f9d36d381a8172428cc7e
 ---
 
 #### Detailed Member Reference
@@ -505,6 +763,7 @@ by the crate.
   - `new() -> Workbook` / `load_xlsx(path)` / `load_xlsx_from_stream(reader)` / `load_xlsx_from_bytes(bytes)`
   - `load_xlsx_with_options(path, &LoadOptions)`
   - `get_worksheets() -> Worksheets` / `get_worksheets_mut() -> WorksheetsMut`
+<<<<<<< HEAD
   - `worksheet(name) -> Result<&Worksheet, CellsError>`
   - `get_settings() -> WorkbookSettings`, `get_properties() -> &WorkbookProperties`
   - `get_document_properties() -> &DocumentProperties`
@@ -516,18 +775,37 @@ by the crate.
   - `count() -> usize`, `WorksheetsMut::add(name) -> Result<usize, CellsError>`
   - `get(index)` / `get_by_name(name)`
   - `WorksheetsMut::remove_at(index)` — returns `CellsError::Unsupported` if it is the sole remaining worksheet
+=======
+  - `worksheet(name) -> Result<Worksheet, CellsError>`
+  - `get_settings() -> WorkbookSettings`, `get_properties() -> WorkbookProperties`
+  - `get_document_properties() -> DocumentProperties`
+  - `get_defined_names() -> DefinedNameCollection`
+  - `get_load_diagnostics() -> LoadDiagnostics`
+  - `save(path)` / `save_xlsx(path)` / `save_with_format(path, format)`
+  - `save_xlsx_to_stream(writer)` / `save_xlsx_to_bytes() -> Vec<u8>`
+- `WorksheetsMut` / `Worksheets`
+  - `count() -> usize`, `add(name) -> usize`
+  - `get(index)` / `get_by_name(name)`
+  - `remove_at(index)` — returns `CellsError::Unsupported` if it is the sole remaining worksheet
+>>>>>>> 1a6004af47b1ef15385f9d36d381a8172428cc7e
 - `Worksheet`
   - `get_name()` / `set_name(value)`, `get_visibility_type()` / `set_visibility_type(value)`
   - `get_tab_color()` / `set_tab_color(value)`
   - `get_show_gridlines()`, `get_show_row_column_headers()`, `get_right_to_left()`
   - `get_cells() -> Cells` / `get_cells_mut() -> CellsMut`
   - `get_hyperlinks()`, `get_validations()`, `get_conditional_formattings()`, `get_auto_filter()`
+<<<<<<< HEAD
   - `get_page_setup_mut() -> &mut PageSetup`, `get_charts() -> ChartCollection`
   - `get_comments()`, `get_pictures()`, `get_shapes()`, `get_list_objects()`, `get_sparkline_groups()`
+=======
+  - `get_page_setup_mut() -> PageSetup`, `get_charts() -> ChartCollection`
+  - `get_pictures()`, `get_shapes()`, `get_list_objects()`, `get_sparkline_groups()`
+>>>>>>> 1a6004af47b1ef15385f9d36d381a8172428cc7e
 
 ### Cells, Values, and Formulas
 
 - `Cells` / `CellsMut`
+<<<<<<< HEAD
   - `get(a1_address)` / `get_by_index(row, column)` return `Cell` or `CellMut` depending on the accessor. The A1 lookup wraps the cell in a `Result`.
   - `get_rows()` / `get_columns()` return `Rows` / `Columns` or their mutable counterparts.
 - `Cell` / `CellMut`
@@ -535,6 +813,14 @@ by the crate.
     `put_value_bool(value)`, `put_value_decimal(value)`, `put_value_date_time(value)`
   - `CellMut::put_formula(formula)` uses the existing non-formula value as the cached result.
   - `Worksheet::set_cell_formula_with_cached_value(row, column, formula, cached_value)` accepts zero-based indices.
+=======
+  - `get(a1_address) -> Result<Cell, CellsError>` / `get_by_index(row, column)`
+  - `get_rows() -> Rows`, `get_columns() -> Columns`
+- `Cell` / `CellMut`
+  - `put_value_string(value)`, `put_value_i32(value)`, `put_value_f64(value)`,
+    `put_value_bool(value)`, `put_value_decimal(value)`, `put_value_date_time(value)`
+  - `put_formula_with_cached_value(formula, CellValue)`
+>>>>>>> 1a6004af47b1ef15385f9d36d381a8172428cc7e
   - `display_string_value() -> String`, `value_type() -> CellValueType`
   - `get_style() -> CellStyle` / `set_style(style)`
 
@@ -552,7 +838,11 @@ by the crate.
 ### Load and Save Options
 
 - `LoadOptions`
+<<<<<<< HEAD
   - `load_format: LoadFormat`, `try_repair_package: bool`, `try_repair_xml: bool` (`..LoadOptions::default()`)
+=======
+  - `try_repair_package: bool`, `try_repair_xml: bool` (`..LoadOptions::default()`)
+>>>>>>> 1a6004af47b1ef15385f9d36d381a8172428cc7e
 - `SaveOptions` — passed to `save_with_options` / `save_xlsx_to_stream_with_options`
 
 ### Validation and Conditional Formatting
@@ -560,8 +850,12 @@ by the crate.
 - `Validation` — `set_type(ValidationType)`, `set_formula1(value)`, `set_formula2(value)`,
   `set_operator(OperatorType)`, `set_show_error(value)`, `set_error_title(value)`
 - `FormatCondition` — `set_priority(value)`, `set_stop_if_true(value)`, `get_style()` / `set_style(style)`
+<<<<<<< HEAD
 - `ConditionalFormattingCollection` — `add()`, `get(index)`
 - `FormatConditionCollection` — `add_condition_with_details(FormatConditionType, OperatorType, formula1, formula2)`
+=======
+- `ConditionalFormattingCollection` — `add()`, `add_condition_with_details(FormatConditionType, OperatorType, formula1, formula2)`
+>>>>>>> 1a6004af47b1ef15385f9d36d381a8172428cc7e
 
 ### Exceptions
 
@@ -576,7 +870,10 @@ by the crate.
 - **[Getting started guide](https://docs.aspose.org/cells/rust/)** — installation, walkthroughs, and feature guides for this library.
 - **[How-to guides & FAQ](https://kb.aspose.org/cells/rust/)** — task-focused answers for common spreadsheet-processing questions.
 - **[Full API reference](https://reference.aspose.org/cells/rust/)** — the complete, browsable reference for the public API surface (the [API reference](#api-reference) section above covers the essentials).
+<<<<<<< HEAD
 - [26.12.0 release notes and upgrade guide](RELEASE_NOTES_26.12.0.md)
+=======
+>>>>>>> 1a6004af47b1ef15385f9d36d381a8172428cc7e
 - **[Samples overview](samples/README.md)** — every runnable example, one per feature area.
 - **[Contributor guide](AGENTS.md)** — architecture notes, module wiring, and conventions for contributors.
 - Found a bug or have a feature request? [Open an issue](https://github.com/aspose-cells-foss/Aspose.Cells-FOSS-for-Rust/issues) on GitHub.
@@ -619,17 +916,27 @@ cargo run --bin sample_loading
 cargo run --bin sample_styles
 ```
 
+<<<<<<< HEAD
 CI ([`ci.yml`](.github/workflows/ci.yml)) runs `check`, `clippy`, `test`, and `cargo bench`
 on Linux x64, Windows x64, macOS ARM, and macOS x64. Formatting and the three sample
 smoke tests run on Linux. The `samples/` directory demonstrates every feature area —
 `basic.rs`, `loading.rs`,
+=======
+CI ([`ci.yml`](.github/workflows/ci.yml)) runs `fmt`, `check`, `clippy`, `test`, the three
+samples above as smoke tests, and `cargo bench` on Linux x64, Windows x64, macOS ARM, and
+macOS x64. The `samples/` directory demonstrates every feature area — `basic.rs`,
+>>>>>>> 1a6004af47b1ef15385f9d36d381a8172428cc7e
 `styles.rs`, `worksheet_settings.rs`, `validations.rs`, `conditional_formatting.rs`,
 `hyperlinks_and_names.rs`, `pagesetup.rs`, `comments.rs`, `charts.rs`, `list_objects.rs`,
 `pictures.rs`, `shapes.rs`, and `document_properties.rs` (see
 [`samples/README.md`](samples/README.md) for the full overview). Generate local API docs
 with `cargo doc --no-deps --open`; published API docs are deployed by GitHub Pages
 through [`pages.yml`](.github/workflows/pages.yml) — enabling
+<<<<<<< HEAD
 `Settings -> Pages -> GitHub Actions` on the repository makes pushes to `main` or `master`
+=======
+`Settings -> Pages -> GitHub Actions` on the repository makes pushes to `main`
+>>>>>>> 1a6004af47b1ef15385f9d36d381a8172428cc7e
 automatically rebuild and publish the rustdoc site.
 
 ## License
