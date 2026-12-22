@@ -19,7 +19,12 @@ impl AutoFilterData {
 pub(crate) struct FilterColumnData {
     pub(crate) column_index: u32,
     pub(crate) hidden_button: bool,
+    pub(crate) suppress_button: bool,
+    pub(crate) include_blanks: bool,
     pub(crate) filters: Vec<String>,
+    pub(crate) calendar_type: Option<String>,
+    pub(crate) date_group_items_xml: String,
+    pub(crate) icon_filter: Option<(String, Option<u32>)>,
     pub(crate) custom_filters_match_all: bool,
     pub(crate) custom_filters: Vec<AutoFilterCustomFilterData>,
     pub(crate) color_filter: AutoFilterColorFilterData,

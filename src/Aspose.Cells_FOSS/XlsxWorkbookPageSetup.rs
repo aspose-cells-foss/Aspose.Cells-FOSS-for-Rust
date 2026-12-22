@@ -3,7 +3,7 @@ use super::*;
 pub(crate) fn workbook_defined_names_xml(
     workbook: &Workbook,
 ) -> Result<Option<String>, CellsError> {
-    let mut entries = String::new();
+    let mut entries = workbook.global_builtin_names_xml.clone();
 
     for defined_name in &workbook.defined_names {
         let mut attrs = String::new();
@@ -19,17 +19,26 @@ pub(crate) fn workbook_defined_names_xml(
                 xml_escape(&defined_name.comment)
             ));
         }
+        let formula = if let Some(original) = &defined_name.preserved_formula {
+            attrs.push_str(r#" xml:space="preserve""#);
+            original
+        } else {
+            &defined_name.formula
+        };
         entries.push_str(&format!(
             r#"<definedName name="{}"{}>{}</definedName>"#,
             xml_escape(&defined_name.name),
             attrs,
-            xml_escape(&defined_name.formula)
+            xml_escape(formula)
         ));
     }
 
     for (sheet_index, worksheet) in workbook.worksheets().iter().enumerate() {
-        let print_area =
-            normalize_print_area_list(worksheet.page_setup.get_print_area(), worksheet.name())?;
+        let print_area = if let Some(formula) = &worksheet.page_setup.original_print_area_formula {
+            formula.clone()
+        } else {
+            normalize_print_area_list(worksheet.page_setup.get_print_area(), worksheet.name())?
+        };
         if !print_area.is_empty() {
             entries.push_str(&format!(
                 r#"<definedName name="{}" localSheetId="{sheet_index}">{}</definedName>"#,
@@ -60,6 +69,8 @@ pub(crate) fn workbook_defined_names_xml(
                 DefinedNameUtility::FILTER_DATABASE_DEFINED_NAME,
                 xml_escape(&filter_range)
             ));
+        } else if let Some(name) = &worksheet.standalone_filter_database_xml {
+            entries.push_str(name);
         }
     }
 
@@ -80,6 +91,33 @@ pub(crate) fn apply_page_setup_defined_names_from_workbook_xml(
         let Some(name) = defined_name.attribute("name") else {
             continue;
         };
+        // Workbook-scoped print and filter names do not belong to any single
+        // worksheet's page setup, even when their formulas refer to a sheet.
+        if defined_name.attribute("localSheetId").is_none()
+            && DefinedNameUtility::is_reserved_name(name)
+        {
+            let raw =
+                xlsx_workbook_serializer::namespaced_xml_fragment(workbook_xml, defined_name)?;
+            workbook.global_builtin_names_xml.push_str(&raw);
+            continue;
+        }
+        // Advanced filters can define a source range without an autoFilter element.
+        if name.eq_ignore_ascii_case(DefinedNameUtility::FILTER_DATABASE_DEFINED_NAME) {
+            let raw =
+                xlsx_workbook_serializer::namespaced_xml_fragment(workbook_xml, defined_name)?;
+            if let Some(index) = defined_name.attribute("localSheetId") {
+                if let Some(sheet) = index
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|i| workbook.worksheets.get_mut(i))
+                {
+                    if sheet.auto_filter.range.is_empty() {
+                        sheet.standalone_filter_database_xml = Some(raw);
+                    }
+                }
+            }
+            continue;
+        }
         if !name.eq_ignore_ascii_case(DefinedNameUtility::PRINT_AREA_DEFINED_NAME)
             && !name.eq_ignore_ascii_case(DefinedNameUtility::PRINT_TITLES_DEFINED_NAME)
         {
@@ -101,9 +139,41 @@ pub(crate) fn apply_page_setup_defined_names_from_workbook_xml(
         }
 
         if name.eq_ignore_ascii_case(DefinedNameUtility::PRINT_AREA_DEFINED_NAME) {
-            worksheet.page_setup.model.print_area = Some(normalize_loaded_print_area(text)?);
+            // Function arguments can contain commas, sheet names and ranges.
+            // Preserve the expression before splitting a list of static areas.
+            if is_print_area_function(text) {
+                worksheet.page_setup.original_print_area_formula = Some(text.to_string());
+                continue;
+            }
+            match normalize_loaded_print_area(text) {
+                Ok(area) => worksheet.page_setup.model.print_area = Some(area),
+                // A print area can refer to a name backed by a dynamic formula.
+                // Keep that reference intact, just like structured table references.
+                Err(_)
+                    if text.contains("#REF!")
+                        || (text.contains('[') && text.ends_with(']'))
+                        || is_named_print_area(
+                            text,
+                            worksheet.name(),
+                            sheet_index,
+                            &workbook.defined_names,
+                        ) =>
+                {
+                    worksheet.page_setup.original_print_area_formula = Some(text.to_string());
+                }
+                Err(error) => return Err(error),
+            }
         } else {
-            parse_loaded_print_titles(text, &mut worksheet.page_setup)?;
+            // Excel retains broken references and rectangular legacy titles
+            // without treating the rectangle as whole rows or columns.
+            let mut page_setup = worksheet.page_setup.clone();
+            match parse_loaded_print_titles(text, &mut page_setup) {
+                Ok(()) => worksheet.page_setup = page_setup,
+                Err(_) if text.contains("#REF!") || is_rectangular_print_title(text) => {
+                    worksheet.page_setup.original_print_titles_formula = Some(text.to_string());
+                }
+                Err(error) => return Err(error),
+            }
         }
     }
 
@@ -117,30 +187,34 @@ pub(crate) fn apply_defined_names_from_workbook_xml(
     let doc = roxmltree::Document::parse(workbook_xml)
         .map_err(|_| CellsError::Unsupported("xlsx load"))?;
     workbook.defined_names.clear();
+    // Some exports repeat the same XML entry. Conflicting definitions still
+    // go through the workbook's usual scope and uniqueness validation.
+    let mut seen_entries = std::collections::HashSet::new();
     for defined_name in doc.descendants().filter(|n| n.has_tag_name("definedName")) {
         let Some(name) = defined_name.attribute("name") else {
             continue;
         };
-        if DefinedNameUtility::is_reserved_name(name) {
+        if DefinedNameUtility::is_reserved_name(name)
+            || !seen_entries.insert(&workbook_xml[defined_name.range()])
+        {
             continue;
         }
 
-        let formula = defined_name.text().unwrap_or_default().trim();
-        if formula.is_empty() {
+        let formula = defined_name.text().unwrap_or_default();
+        if formula.trim().is_empty() {
             continue;
         }
 
         let local_sheet_index = defined_name
             .attribute("localSheetId")
             .and_then(|value| value.parse::<usize>().ok());
-        workbook.ensure_valid_defined_name_scope(local_sheet_index)?;
-
         let normalized_name = DefinedNameUtility::normalize_name(name)?;
-        workbook.ensure_unique_defined_name(None, &normalized_name, local_sheet_index)?;
 
+        let space = defined_name.attribute(("http://www.w3.org/XML/1998/namespace", "space"));
         workbook.defined_names.push(DefinedNameData {
             name: normalized_name,
             formula: DefinedNameUtility::normalize_formula(formula)?,
+            preserved_formula: (space == Some("preserve")).then(|| formula.to_string()),
             local_sheet_index,
             hidden: defined_name
                 .attribute("hidden")
@@ -152,30 +226,48 @@ pub(crate) fn apply_defined_names_from_workbook_xml(
         });
     }
 
-    Ok(())
+    workbook.validate_defined_names()
 }
 
 pub(crate) fn sheet_properties_xml(
     page_setup: &PageSetup,
     tab_color: Option<ColorValue>,
+    original_tab_color_xml: Option<&str>,
+    original_outline_properties_xml: Option<&str>,
+    sheet_property_attributes: &str,
 ) -> Option<String> {
-    if page_setup.get_fit_to_pages_wide().is_none()
-        && page_setup.get_fit_to_pages_tall().is_none()
+    let model = &page_setup.model;
+    let has_setup = model.fit_to_page.is_some() || model.auto_page_breaks.is_some();
+    if !has_setup
+        && sheet_property_attributes.is_empty()
         && tab_color.is_none()
+        && original_tab_color_xml.is_none()
+        && original_outline_properties_xml.is_none()
     {
         return None;
     }
 
-    let mut xml = String::from("<sheetPr>");
-    if let Some(color) = tab_color {
+    let mut xml = format!("<sheetPr{sheet_property_attributes}>");
+    if let Some(original) = original_tab_color_xml {
+        xml.push_str(original);
+    } else if let Some(color) = tab_color {
         xml.push_str(&format!(
             r#"<tabColor rgb="{:02X}{:02X}{:02X}{:02X}"/>"#,
             color.a, color.r, color.g, color.b
         ));
     }
-    if page_setup.get_fit_to_pages_wide().is_some() || page_setup.get_fit_to_pages_tall().is_some()
-    {
-        xml.push_str(r#"<pageSetUpPr fitToPage="1"/>"#);
+    if let Some(outline) = original_outline_properties_xml {
+        xml.push_str(outline);
+    }
+    if has_setup {
+        xml.push_str("<pageSetUpPr");
+        if let Some(fit) = model.fit_to_page {
+            xml.push_str(&format!(r#" fitToPage="{}""#, u8::from(fit)));
+        }
+        if let Some(auto) = model.auto_page_breaks {
+            xml.push_str(&format!(r#" autoPageBreaks="{}""#, u8::from(auto)));
+        }
+        xml.push_str("/>");
     }
     xml.push_str("</sheetPr>");
     Some(xml)
@@ -183,6 +275,7 @@ pub(crate) fn sheet_properties_xml(
 
 pub(crate) fn print_options_xml(page_setup: &PageSetup) -> Option<String> {
     if !page_setup.get_print_gridlines()
+        && page_setup.model.print_options.grid_lines_set.is_none()
         && !page_setup.get_print_headings()
         && !page_setup.get_center_horizontally()
         && !page_setup.get_center_vertically()
@@ -195,7 +288,10 @@ pub(crate) fn print_options_xml(page_setup: &PageSetup) -> Option<String> {
         xml.push_str(r#" headings="1""#);
     }
     if page_setup.get_print_gridlines() {
-        xml.push_str(r#" gridLines="1" gridLinesSet="1""#);
+        xml.push_str(r#" gridLines="1""#);
+    }
+    if let Some(set) = page_setup.model.print_options.grid_lines_set {
+        xml.push_str(&format!(r#" gridLinesSet="{}""#, u8::from(set)));
     }
     if page_setup.get_center_horizontally() {
         xml.push_str(r#" horizontalCentered="1""#);
@@ -209,7 +305,7 @@ pub(crate) fn print_options_xml(page_setup: &PageSetup) -> Option<String> {
 
 pub(crate) fn page_margins_xml(page_setup: &PageSetup) -> Option<String> {
     let margins = &page_setup.model.margins;
-    if margins == &PageMarginsModel::default() {
+    if !page_setup.explicit_margins && margins == &PageMarginsModel::default() {
         return None;
     }
 
@@ -223,15 +319,18 @@ pub(crate) fn page_setup_xml(page_setup: &PageSetup) -> Option<String> {
     if page_setup.model.paper_size == 0
         && page_setup.model.orientation == PageOrientation::Default
         && page_setup.model.first_page_number.is_none()
+        && page_setup.model.use_first_page_number.is_none()
         && page_setup.model.scale.is_none()
         && page_setup.model.fit_to_width.is_none()
         && page_setup.model.fit_to_height.is_none()
+        && page_setup.model.extra_setup_attributes.is_empty()
         && page_setup.model.printer_settings_relationship_id.is_none()
     {
         return None;
     }
 
     let mut xml = String::from("<pageSetup");
+    xml.push_str(&page_setup.model.extra_setup_attributes);
     if page_setup.model.paper_size > 0 {
         xml.push_str(&format!(r#" paperSize="{}""#, page_setup.model.paper_size));
     }
@@ -245,9 +344,10 @@ pub(crate) fn page_setup_xml(page_setup: &PageSetup) -> Option<String> {
         xml.push_str(&format!(r#" fitToHeight="{value}""#));
     }
     if let Some(value) = page_setup.model.first_page_number {
-        xml.push_str(&format!(
-            r#" firstPageNumber="{value}" useFirstPageNumber="1""#
-        ));
+        xml.push_str(&format!(r#" firstPageNumber="{value}""#));
+    }
+    if let Some(enabled) = page_setup.model.use_first_page_number {
+        xml.push_str(&format!(r#" useFirstPageNumber="{}""#, u8::from(enabled)));
     }
     match page_setup.model.orientation {
         PageOrientation::Portrait => xml.push_str(r#" orientation="portrait""#),
@@ -269,61 +369,80 @@ pub(crate) fn header_footer_xml(page_setup: &PageSetup) -> Option<String> {
     let has_footer = header_footer.left_footer.is_some()
         || header_footer.center_footer.is_some()
         || header_footer.right_footer.is_some();
-    if !has_header && !has_footer {
+    if !has_header
+        && !has_footer
+        && header_footer.attributes_xml.is_empty()
+        && header_footer.other_pages_xml.is_empty()
+    {
         return None;
     }
 
-    let mut xml = String::from("<headerFooter>");
+    let mut xml = format!("<headerFooter{}>", header_footer.attributes_xml);
     if has_header {
-        xml.push_str("<oddHeader>");
-        xml.push_str(&xml_escape(&compose_header_footer_text(
+        let text = compose_header_footer_text(
             header_footer.left_header.as_deref(),
             header_footer.center_header.as_deref(),
             header_footer.right_header.as_deref(),
-        )));
-        xml.push_str("</oddHeader>");
+        );
+        write_header_footer_text(&mut xml, "oddHeader", &text);
     }
     if has_footer {
-        xml.push_str("<oddFooter>");
-        xml.push_str(&xml_escape(&compose_header_footer_text(
+        let text = compose_header_footer_text(
             header_footer.left_footer.as_deref(),
             header_footer.center_footer.as_deref(),
             header_footer.right_footer.as_deref(),
-        )));
-        xml.push_str("</oddFooter>");
+        );
+        write_header_footer_text(&mut xml, "oddFooter", &text);
     }
+    xml.push_str(&header_footer.other_pages_xml);
     xml.push_str("</headerFooter>");
     Some(xml)
 }
 
+fn write_header_footer_text(xml: &mut String, tag: &str, text: &str) {
+    let space = if text.trim() == text {
+        ""
+    } else {
+        r#" xml:space="preserve""#
+    };
+    xml.push_str(&format!("<{tag}{space}>{}</{tag}>", xml_escape(text)));
+}
+
 pub(crate) fn row_breaks_xml(page_setup: &PageSetup) -> Option<String> {
-    breaks_xml(
-        "rowBreaks",
-        &page_setup.model.horizontal_page_breaks,
-        16_383,
-    )
+    breaks_xml("rowBreaks", &page_setup.model.horizontal_page_breaks)
 }
 
 pub(crate) fn column_breaks_xml(page_setup: &PageSetup) -> Option<String> {
-    breaks_xml(
-        "colBreaks",
-        &page_setup.model.vertical_page_breaks,
-        1_048_575,
-    )
+    breaks_xml("colBreaks", &page_setup.model.vertical_page_breaks)
 }
 
-fn breaks_xml(element_name: &str, values: &[i32], max_index: i32) -> Option<String> {
-    let ordered = PageSetup::get_ordered_breaks(values);
-    if ordered.is_empty() {
+fn breaks_xml(element_name: &str, values: &[PageBreakModel]) -> Option<String> {
+    if values.is_empty() {
         return None;
     }
 
+    let mut ordered = values.to_vec();
+    ordered.sort_by_key(|brk| brk.id);
+    let manual_count = ordered.iter().filter(|brk| brk.manual).count();
     let mut xml = format!(
-        r#"<{element_name} count="{0}" manualBreakCount="{0}">"#,
+        r#"<{element_name} count="{}" manualBreakCount="{manual_count}">"#,
         ordered.len()
     );
-    for value in ordered {
-        xml.push_str(&format!(r#"<brk id="{value}" max="{max_index}" man="1"/>"#));
+    for brk in ordered {
+        xml.push_str(&format!(r#"<brk id="{}""#, brk.id));
+        if let Some(min) = brk.min {
+            xml.push_str(&format!(r#" min="{min}""#));
+        }
+        if let Some(max) = brk.max {
+            xml.push_str(&format!(r#" max="{max}""#));
+        }
+        if brk.manual {
+            xml.push_str(r#" man="1""#);
+        }
+        if brk.pivot {
+            xml.push_str(r#" pt="1""#);
+        }
+        xml.push_str("/>");
     }
     xml.push_str(&format!("</{element_name}>"));
     Some(xml)
@@ -354,6 +473,9 @@ fn build_print_titles_defined_name_text(
     page_setup: &PageSetup,
     sheet_name: &str,
 ) -> Result<String, CellsError> {
+    if let Some(formula) = &page_setup.original_print_titles_formula {
+        return Ok(formula.clone());
+    }
     let mut segments = Vec::new();
     let rows = normalize_title_rows(page_setup.get_print_title_rows(), sheet_name)?;
     if !rows.is_empty() {
@@ -375,20 +497,77 @@ fn normalize_print_area_list(print_area: &str, sheet_name: &str) -> Result<Strin
     for segment in split_reference_list(print_area) {
         segments.push(qualify_reference(
             sheet_name,
-            &normalize_area_reference(&remove_worksheet_qualifier(&segment)?)?,
+            &normalize_print_area_reference(&remove_worksheet_qualifier(&segment)?)?,
         ));
     }
     Ok(segments.join(","))
 }
 
+fn is_named_print_area(
+    value: &str,
+    sheet_name: &str,
+    sheet_index: usize,
+    names: &[DefinedNameData],
+) -> bool {
+    // A local name may include a quoted sheet name, itself containing '!' or apostrophes.
+    let (reference, qualified) = match value.rsplit_once('!') {
+        Some((sheet, name)) => {
+            if !sheet.eq_ignore_ascii_case(sheet_name)
+                && !sheet.eq_ignore_ascii_case(&quote_worksheet_name(sheet_name))
+            {
+                return false;
+            }
+            (name, true)
+        }
+        None => (value, false),
+    };
+    names.iter().any(|name| {
+        (name.local_sheet_index == Some(sheet_index)
+            || (!qualified && name.local_sheet_index.is_none()))
+            && name.name.eq_ignore_ascii_case(reference)
+    })
+}
+
+fn is_print_area_function(value: &str) -> bool {
+    let Some((name, arguments)) = value.trim_start_matches('=').split_once('(') else {
+        return false;
+    };
+    let name = name.trim();
+    arguments.ends_with(')')
+        && name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.'))
+}
+
 fn normalize_loaded_print_area(value: &str) -> Result<String, CellsError> {
     let mut segments = Vec::new();
     for segment in split_reference_list(value) {
-        segments.push(normalize_area_reference(&remove_worksheet_qualifier(
-            &segment,
-        )?)?);
+        segments.push(normalize_print_area_reference(
+            &remove_worksheet_qualifier(&segment)?,
+        )?);
     }
     Ok(segments.join(","))
+}
+
+fn normalize_print_area_reference(value: &str) -> Result<String, CellsError> {
+    if looks_like_column_range(value) {
+        normalize_column_reference(value)
+    } else if looks_like_row_range(value) {
+        normalize_row_reference(value)
+    } else {
+        normalize_area_reference(value)
+    }
+}
+
+fn is_rectangular_print_title(value: &str) -> bool {
+    let segments = split_reference_list(value);
+    let [segment] = segments.as_slice() else {
+        return false;
+    };
+    remove_worksheet_qualifier(segment).is_ok_and(|reference| {
+        reference.contains(':') && normalize_area_reference(&reference).is_ok()
+    })
 }
 
 fn parse_loaded_print_titles(value: &str, page_setup: &mut PageSetup) -> Result<(), CellsError> {
@@ -467,6 +646,9 @@ fn remove_worksheet_qualifier(value: &str) -> Result<String, CellsError> {
     let trimmed = value.trim();
     if trimmed.is_empty() {
         return Err(CellsError::InvalidCellReference(value.to_string()));
+    }
+    if trimmed.starts_with("#REF!") {
+        return Ok(trimmed.to_string());
     }
     if let Some(rest) = trimmed.strip_prefix('\'') {
         let mut index = 0usize;
@@ -580,7 +762,21 @@ fn to_absolute_cell_reference(address: CellRef) -> String {
 }
 
 pub(crate) fn apply_page_setup_from_xml(worksheet: &mut Worksheet, doc: &roxmltree::Document<'_>) {
-    if let Some(node) = doc.descendants().find(|n| n.has_tag_name("pageMargins")) {
+    // Custom sheet views have their own page setup, breaks and headers.
+    let sheet = doc.root_element();
+    let flag = |value: &str| value == "1" || value.eq_ignore_ascii_case("true");
+    // Excel stores the active scaling mode independently of the saved scale
+    // and page counts. Both sets of values can exist even when inactive.
+    if let Some(node) = sheet
+        .children()
+        .find(|n| n.has_tag_name("sheetPr"))
+        .and_then(|pr| pr.children().find(|n| n.has_tag_name("pageSetUpPr")))
+    {
+        worksheet.page_setup.model.fit_to_page = node.attribute("fitToPage").map(flag);
+        worksheet.page_setup.model.auto_page_breaks = node.attribute("autoPageBreaks").map(flag);
+    }
+    if let Some(node) = sheet.children().find(|n| n.has_tag_name("pageMargins")) {
+        worksheet.page_setup.explicit_margins = true;
         if let Some(value) = node.attribute("left").and_then(|v| v.parse::<f64>().ok()) {
             worksheet.page_setup.model.margins.left = value;
         }
@@ -601,7 +797,34 @@ pub(crate) fn apply_page_setup_from_xml(worksheet: &mut Worksheet, doc: &roxmltr
         }
     }
 
-    if let Some(node) = doc.descendants().find(|n| n.has_tag_name("pageSetup")) {
+    if let Some(node) = sheet.children().find(|n| n.has_tag_name("pageSetup")) {
+        for name in [
+            "horizontalDpi",
+            "verticalDpi",
+            "copies",
+            "pageOrder",
+            "blackAndWhite",
+            "draft",
+            "cellComments",
+            "errors",
+            "paperWidth",
+            "paperHeight",
+            "usePrinterDefaults",
+        ] {
+            if let Some(value) = node.attribute(name) {
+                worksheet
+                    .page_setup
+                    .model
+                    .extra_setup_attributes
+                    .push_str(&format!(r#" {name}="{}""#, xml_escape(value)));
+            }
+        }
+        worksheet.page_setup.model.printer_settings_relationship_id = node
+            .attribute((
+                "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+                "id",
+            ))
+            .map(str::to_string);
         worksheet.page_setup.model.paper_size = node
             .attribute("paperSize")
             .and_then(|v| v.parse::<i32>().ok())
@@ -609,6 +832,8 @@ pub(crate) fn apply_page_setup_from_xml(worksheet: &mut Worksheet, doc: &roxmltr
         worksheet.page_setup.model.first_page_number = node
             .attribute("firstPageNumber")
             .and_then(|v| v.parse::<i32>().ok());
+        worksheet.page_setup.model.use_first_page_number =
+            node.attribute("useFirstPageNumber").map(flag);
         worksheet.page_setup.model.scale =
             node.attribute("scale").and_then(|v| v.parse::<i32>().ok());
         worksheet.page_setup.model.fit_to_width = node
@@ -624,7 +849,9 @@ pub(crate) fn apply_page_setup_from_xml(worksheet: &mut Worksheet, doc: &roxmltr
         };
     }
 
-    if let Some(node) = doc.descendants().find(|n| n.has_tag_name("printOptions")) {
+    if let Some(node) = sheet.children().find(|n| n.has_tag_name("printOptions")) {
+        worksheet.page_setup.model.print_options.grid_lines_set =
+            node.attribute("gridLinesSet").map(flag);
         worksheet.page_setup.model.print_options.headings = node
             .attribute("headings")
             .is_some_and(|v| matches!(v, "1" | "true" | "TRUE"));
@@ -639,7 +866,29 @@ pub(crate) fn apply_page_setup_from_xml(worksheet: &mut Worksheet, doc: &roxmltr
             .is_some_and(|v| matches!(v, "1" | "true" | "TRUE"));
     }
 
-    if let Some(node) = doc.descendants().find(|n| n.has_tag_name("headerFooter")) {
+    if let Some(node) = sheet.children().find(|n| n.has_tag_name("headerFooter")) {
+        let model = &mut worksheet.page_setup.model.header_footer;
+        for key in [
+            "differentOddEven",
+            "differentFirst",
+            "scaleWithDoc",
+            "alignWithMargins",
+        ] {
+            if let Some(value) = node.attribute(key) {
+                model
+                    .attributes_xml
+                    .push_str(&format!(r#" {key}="{}""#, xml_escape(value)));
+            }
+        }
+        for tag in ["evenHeader", "evenFooter", "firstHeader", "firstFooter"] {
+            if let Some(item) = node.children().find(|n| n.has_tag_name(tag)) {
+                write_header_footer_text(
+                    &mut model.other_pages_xml,
+                    tag,
+                    item.text().unwrap_or_default(),
+                );
+            }
+        }
         if let Some(header) = node.children().find(|n| n.has_tag_name("oddHeader")) {
             assign_header_footer_sections(
                 header.text().unwrap_or_default(),
@@ -658,41 +907,26 @@ pub(crate) fn apply_page_setup_from_xml(worksheet: &mut Worksheet, doc: &roxmltr
         }
     }
 
-    worksheet.page_setup.model.horizontal_page_breaks.clear();
-    if let Some(node) = doc.descendants().find(|n| n.has_tag_name("rowBreaks")) {
-        for brk in node.children().filter(|n| n.has_tag_name("brk")) {
-            if let Some(value) = brk.attribute("id").and_then(|v| v.parse::<i32>().ok()) {
-                if !worksheet
-                    .page_setup
-                    .model
-                    .horizontal_page_breaks
-                    .contains(&value)
-                {
-                    worksheet
-                        .page_setup
-                        .model
-                        .horizontal_page_breaks
-                        .push(value);
-                }
-            }
-        }
-    }
-
-    worksheet.page_setup.model.vertical_page_breaks.clear();
-    if let Some(node) = doc.descendants().find(|n| n.has_tag_name("colBreaks")) {
-        for brk in node.children().filter(|n| n.has_tag_name("brk")) {
-            if let Some(value) = brk.attribute("id").and_then(|v| v.parse::<i32>().ok()) {
-                if !worksheet
-                    .page_setup
-                    .model
-                    .vertical_page_breaks
-                    .contains(&value)
-                {
-                    worksheet.page_setup.model.vertical_page_breaks.push(value);
-                }
-            }
-        }
-    }
+    let read_breaks = |name: &str| {
+        sheet
+            .children()
+            .find(|n| n.has_tag_name(name))
+            .into_iter()
+            .flat_map(|node| node.children())
+            .filter(|n| n.has_tag_name("brk"))
+            .filter_map(|brk| {
+                Some(PageBreakModel {
+                    id: brk.attribute("id")?.parse().ok()?,
+                    min: brk.attribute("min").and_then(|v| v.parse().ok()),
+                    max: brk.attribute("max").and_then(|v| v.parse().ok()),
+                    manual: brk.attribute("man").is_some_and(flag),
+                    pivot: brk.attribute("pt").is_some_and(flag),
+                })
+            })
+            .collect()
+    };
+    worksheet.page_setup.model.horizontal_page_breaks = read_breaks("rowBreaks");
+    worksheet.page_setup.model.vertical_page_breaks = read_breaks("colBreaks");
 }
 
 fn assign_header_footer_sections(

@@ -16,6 +16,8 @@ pub struct WorkbookView {
     pub(crate) visibility: String,
     pub(crate) minimized: bool,
     pub(crate) auto_filter_date_grouping: Option<bool>,
+    // The public view settings apply to the first workbook window.
+    pub(crate) additional_views_xml: String,
 }
 
 impl WorkbookView {

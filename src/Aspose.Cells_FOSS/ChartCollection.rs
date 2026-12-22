@@ -87,7 +87,31 @@ impl<'a> ChartCollection<'a> {
         )?;
 
         let index = self.owner().len();
-        let name = format!("Chart {}", index + 1);
+        // Imported drawings can also contain picture and extension relationships.
+        // SAFETY: The collection borrows its live owning worksheet.
+        let worksheet = unsafe { &*self.worksheet };
+        let original_relationships = worksheet
+            .original_drawing_relationships_xml
+            .as_deref()
+            .map(parse_relationship_records)
+            .transpose()?
+            .unwrap_or_default();
+        let mut number = index + 1;
+        let (name, drawing_relationship_id) = loop {
+            let name = format!("Chart {number}");
+            let id = format!("rIdChart{number}");
+            if !self
+                .owner()
+                .iter()
+                .any(|chart| chart.name == name || chart.drawing_relationship_id == id)
+                && !original_relationships
+                    .iter()
+                    .any(|relationship| relationship.id == id)
+            {
+                break (name, id);
+            }
+            number += 1;
+        };
         let built_chart = build_chart_package(
             // SAFETY: `worksheet` points to the live owning worksheet for this collection.
             unsafe { &*self.worksheet },
@@ -107,7 +131,7 @@ impl<'a> ChartCollection<'a> {
             relationship_type:
                 "http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart"
                     .to_string(),
-            drawing_relationship_id: format!("rIdChart{}", index + 1),
+            drawing_relationship_id,
             target_path: String::new(),
             content_type: "application/vnd.openxmlformats-officedocument.drawingml.chart+xml"
                 .to_string(),
@@ -115,6 +139,10 @@ impl<'a> ChartCollection<'a> {
             relationships_xml: None,
             related_parts: built_chart.related_parts,
         });
+        // SAFETY: The collection exclusively borrows its live owning worksheet.
+        unsafe {
+            (*self.worksheet).charts_modified = true;
+        }
         Ok(index as i32)
     }
 
@@ -143,6 +171,10 @@ impl<'a> ChartCollection<'a> {
             ));
         }
         self.owner_mut().remove(index);
+        // SAFETY: The collection exclusively borrows its live owning worksheet.
+        unsafe {
+            (*self.worksheet).charts_modified = true;
+        }
         Ok(())
     }
 }

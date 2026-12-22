@@ -5,6 +5,9 @@ const HYPERLINK_REL_TYPE: &str =
 
 pub(crate) fn worksheet_uses_relationship_namespace(worksheet: &Worksheet) -> bool {
     worksheet_uses_comments(worksheet)
+        || worksheet_legacy_drawing_xml(worksheet).is_some()
+        || !worksheet.raw_objects_xml.is_empty()
+        || worksheet.header_footer_drawing_id.is_some()
         || worksheet_uses_tables(worksheet)
         || worksheet_uses_pictures(worksheet)
         || worksheet
@@ -33,7 +36,8 @@ pub(crate) fn worksheet_hyperlinks_xml(worksheet: &Worksheet) -> Option<String> 
         ));
         if let Some(sub_address) = hyperlink.sub_address.as_deref() {
             xml.push_str(&format!(r#" location="{}""#, xml_escape(sub_address)));
-        } else {
+        } else if hyperlink.address.is_some() {
+            relationship_id = next_hyperlink_relationship_id(worksheet, relationship_id);
             xml.push_str(&format!(r#" r:id="rId{relationship_id}""#));
             relationship_id += 1;
         }
@@ -55,6 +59,7 @@ pub(crate) fn hyperlink_relationship_entries(worksheet: &Worksheet) -> Vec<Strin
     let mut relationship_id = 1usize;
     for hyperlink in persisted {
         if let Some(address) = hyperlink.address.as_deref() {
+            relationship_id = next_hyperlink_relationship_id(worksheet, relationship_id);
             rels.push(format!(
                 r#"<Relationship Id="rId{relationship_id}" Type="{HYPERLINK_REL_TYPE}" Target="{}" TargetMode="External"/>"#,
                 xml_escape(address)
@@ -63,6 +68,24 @@ pub(crate) fn hyperlink_relationship_entries(worksheet: &Worksheet) -> Vec<Strin
         }
     }
     rels
+}
+
+fn next_hyperlink_relationship_id(worksheet: &Worksheet, mut number: usize) -> usize {
+    loop {
+        let id = format!("rId{number}");
+        if !worksheet
+            .control_relationships
+            .iter()
+            .chain(&worksheet.pivot_table_relationships)
+            .any(|rel| rel.id == id)
+            && worksheet.original_comment_vml_relationship_id.as_deref() != Some(&id)
+            && worksheet.original_comments_relationship_id.as_deref() != Some(&id)
+            && worksheet.original_drawing_relationship_id.as_deref() != Some(&id)
+        {
+            return number;
+        }
+        number += 1;
+    }
 }
 
 pub(crate) fn load_hyperlinks_for_worksheet(
@@ -122,7 +145,12 @@ pub(crate) fn load_hyperlinks_for_worksheet(
 fn ordered_hyperlinks(hyperlinks: &[HyperlinkData]) -> Vec<&HyperlinkData> {
     let mut items = hyperlinks
         .iter()
-        .filter(|hyperlink| hyperlink.address.is_some() || hyperlink.sub_address.is_some())
+        .filter(|link| {
+            link.address.is_some()
+                || link.sub_address.is_some()
+                || link.screen_tip.is_some()
+                || link.text_to_display.is_some()
+        })
         .collect::<Vec<_>>();
     items.sort_by_key(|item| {
         (

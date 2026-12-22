@@ -1,26 +1,41 @@
 use super::*;
 
-pub(crate) fn data_validations_xml(worksheet: &Worksheet) -> Option<String> {
-    let ordered = get_ordered_validations(&worksheet.validations);
+const X14: &str = "http://schemas.microsoft.com/office/spreadsheetml/2009/9/main";
+const XM: &str = "http://schemas.microsoft.com/office/excel/2006/main";
+
+pub(crate) fn data_validations_xml(worksheet: &Worksheet, is_x14: bool) -> Option<String> {
+    let ordered = get_ordered_validations(&worksheet.validations, is_x14);
     if ordered.is_empty() {
         return None;
     }
 
-    let mut xml = String::from("<dataValidations");
+    let count = ordered.len();
+    let prefix = if is_x14 { "x14:" } else { "" };
     let mut body = String::new();
-    let mut count = 0usize;
+    if is_x14 {
+        body.push_str(&format!(
+            r#"<ext uri="{{CCE6A557-97BC-4b89-ADB6-D9C93CAAB3DF}}" xmlns:x14="{X14}" xmlns:xm="{XM}">"#
+        ));
+    }
+    let attrs = if is_x14 {
+        &worksheet.extended_validation_attributes
+    } else {
+        &worksheet.validation_attributes
+    };
+    body.push_str(&format!(
+        r#"<{prefix}dataValidations count="{count}"{attrs}>"#
+    ));
 
     for validation in ordered {
-        if validation.areas.is_empty() {
-            continue;
+        let sqref = build_sqref(&validation.areas);
+        body.push_str(&format!("<{prefix}dataValidation"));
+        if !is_x14 {
+            body.push_str(&format!(r#" sqref="{sqref}""#));
         }
 
-        body.push_str(&format!(
-            r#"<dataValidation sqref="{}""#,
-            build_sqref(&validation.areas)
-        ));
-
-        if let Some(type_name) = to_validation_type_name(&validation.validation_type) {
+        if validation.is_checkbox {
+            body.push_str(r#" type="checkbox""#);
+        } else if let Some(type_name) = to_validation_type_name(&validation.validation_type) {
             body.push_str(&format!(r#" type="{type_name}""#));
         }
         if let Some(operator_name) = to_operator_name(&validation.operator) {
@@ -31,6 +46,9 @@ pub(crate) fn data_validations_xml(worksheet: &Worksheet) -> Option<String> {
                 r#" errorStyle="{}""#,
                 to_alert_style_name(&validation.alert_style)
             ));
+        }
+        if let Some(mode) = &validation.ime_mode {
+            body.push_str(&format!(r#" imeMode="{}""#, xml_escape(mode)));
         }
         if validation.ignore_blank {
             body.push_str(r#" allowBlank="1""#);
@@ -57,24 +75,37 @@ pub(crate) fn data_validations_xml(worksheet: &Worksheet) -> Option<String> {
             body.push_str(&format!(r#" prompt="{}""#, xml_escape(value)));
         }
         body.push('>');
-        if let Some(value) = &validation.formula1 {
-            body.push_str(&format!("<formula1>{}</formula1>", xml_escape(value)));
+        for (tag, formula) in [
+            ("formula1", &validation.formula1),
+            ("formula2", &validation.formula2),
+        ] {
+            if tag == "formula1" {
+                if let Some(alternate) = &validation.alternate_list_xml {
+                    body.push_str(alternate);
+                    continue;
+                }
+            }
+            if let Some(value) = formula {
+                body.push_str(&format!("<{prefix}{tag}>"));
+                if is_x14 {
+                    body.push_str(&format!("<xm:f>{}</xm:f>", xml_escape(value)));
+                } else {
+                    body.push_str(&xml_escape(value));
+                }
+                body.push_str(&format!("</{prefix}{tag}>"));
+            }
         }
-        if let Some(value) = &validation.formula2 {
-            body.push_str(&format!("<formula2>{}</formula2>", xml_escape(value)));
+        if is_x14 {
+            body.push_str(&format!("<xm:sqref>{sqref}</xm:sqref>"));
         }
-        body.push_str("</dataValidation>");
-        count += 1;
+        body.push_str(&format!("</{prefix}dataValidation>"));
     }
 
-    if count == 0 {
-        None
-    } else {
-        xml.push_str(&format!(r#" count="{count}">"#));
-        xml.push_str(&body);
-        xml.push_str("</dataValidations>");
-        Some(xml)
+    body.push_str(&format!("</{prefix}dataValidations>"));
+    if is_x14 {
+        body.push_str("</ext>");
     }
+    Some(body)
 }
 
 pub(crate) fn apply_validations_from_xml(
@@ -82,35 +113,85 @@ pub(crate) fn apply_validations_from_xml(
     doc: &roxmltree::Document<'_>,
 ) -> Result<(), CellsError> {
     worksheet.validations.clear();
+    let attributes = |node: roxmltree::Node<'_, '_>| {
+        let mut attrs = String::new();
+        for name in ["disablePrompts", "xWindow", "yWindow"] {
+            if let Some(value) = node.attribute(name) {
+                attrs.push_str(&format!(r#" {name}="{}""#, xml_escape(value)));
+            }
+        }
+        attrs
+    };
+    worksheet.validation_attributes = doc
+        .root_element()
+        .children()
+        .find(|n| n.has_tag_name("dataValidations"))
+        .map(attributes)
+        .unwrap_or_default();
+    worksheet.extended_validation_attributes = doc
+        .descendants()
+        .find(|n| n.has_tag_name((X14, "dataValidations")))
+        .map(attributes)
+        .unwrap_or_default();
 
     for validation_node in doc
         .descendants()
         .filter(|n| n.has_tag_name("dataValidation"))
     {
-        let sqref = validation_node.attribute("sqref").unwrap_or_default();
+        let is_x14 = validation_node.tag_name().namespace() == Some(X14);
+        let sqref = if is_x14 {
+            validation_node
+                .children()
+                .find(|n| n.has_tag_name((XM, "sqref")))
+                .and_then(|n| n.text())
+        } else {
+            validation_node.attribute("sqref")
+        }
+        .unwrap_or_default();
         let areas = parse_sqref(sqref)?;
         if areas.is_empty() {
             continue;
         }
 
-        let formula1 = validation_node
-            .children()
-            .find(|n| n.has_tag_name("formula1"))
-            .and_then(|n| n.text())
-            .and_then(normalize_formula_text);
-        let formula2 = validation_node
-            .children()
-            .find(|n| n.has_tag_name("formula2"))
-            .and_then(|n| n.text())
-            .and_then(normalize_formula_text);
+        // x12ac:list preserves quoted commas that are ambiguous in Excel's
+        // legacy formula1. Expose the fallback and retain both until edited.
+        let alternate = validation_node.children().find(|n| {
+            n.has_tag_name("AlternateContent")
+                && n.descendants().any(|child| {
+                    child.has_tag_name((
+                        "http://schemas.microsoft.com/office/spreadsheetml/2011/1/ac",
+                        "list",
+                    ))
+                })
+        });
+        let formula = |tag: &str| {
+            let node = validation_node
+                .children()
+                .find(|n| n.has_tag_name(tag))
+                .or_else(|| alternate?.descendants().find(|n| n.has_tag_name(tag)))?;
+            let text = if is_x14 {
+                node.children().find(|n| n.has_tag_name((XM, "f")))?.text()
+            } else {
+                node.text()
+            };
+            text.and_then(normalize_formula_text)
+        };
 
         worksheet.validations.push(ValidationModel {
+            is_x14,
+            is_checkbox: validation_node.attribute("type") == Some("checkbox"),
+            ime_mode: validation_node.attribute("imeMode").map(str::to_owned),
+            alternate_list_xml: alternate
+                .map(|node| {
+                    xlsx_workbook_serializer::namespaced_xml_fragment(doc.input_text(), node)
+                })
+                .transpose()?,
             areas,
             validation_type: parse_validation_type(validation_node.attribute("type")),
             alert_style: parse_alert_style(validation_node.attribute("errorStyle")),
             operator: parse_operator_type(validation_node.attribute("operator")),
-            formula1,
-            formula2,
+            formula1: formula("formula1"),
+            formula2: formula("formula2"),
             ignore_blank: validation_node
                 .attribute("allowBlank")
                 .is_some_and(|v| matches!(v, "1" | "true" | "TRUE")),
@@ -144,6 +225,11 @@ fn parse_sqref(value: &str) -> Result<Vec<CellArea>, CellsError> {
 
     let mut areas = Vec::new();
     for token in value.split_whitespace() {
+        // Excel can leave a deleted target in a validation's sqref. Keep
+        // the remaining ranges, and omit the rule if no target survives.
+        if token == "#REF!" {
+            continue;
+        }
         areas.push(parse_area_reference(token)?);
     }
     ValidationCollection::sort_areas(&mut areas);
@@ -173,10 +259,10 @@ fn parse_area_reference(value: &str) -> Result<CellArea, CellsError> {
     )
 }
 
-fn get_ordered_validations(validations: &[ValidationModel]) -> Vec<ValidationModel> {
+fn get_ordered_validations(validations: &[ValidationModel], is_x14: bool) -> Vec<ValidationModel> {
     let mut ordered = validations
         .iter()
-        .filter(|validation| !validation.areas.is_empty())
+        .filter(|validation| validation.is_x14 == is_x14 && !validation.areas.is_empty())
         .cloned()
         .collect::<Vec<_>>();
     for validation in &mut ordered {
@@ -212,7 +298,7 @@ fn to_area_reference(area: CellArea) -> String {
 }
 
 fn parse_validation_type(text: Option<&str>) -> ValidationType {
-    match normalize_token(text) {
+    match normalize_token(text).as_deref() {
         Some("whole") => ValidationType::WholeNumber,
         Some("decimal") => ValidationType::Decimal,
         Some("list") => ValidationType::List,
@@ -225,7 +311,7 @@ fn parse_validation_type(text: Option<&str>) -> ValidationType {
 }
 
 fn parse_operator_type(text: Option<&str>) -> OperatorType {
-    match normalize_token(text) {
+    match normalize_token(text).as_deref() {
         Some("between") => OperatorType::Between,
         Some("equal") => OperatorType::Equal,
         Some("greaterthan") => OperatorType::GreaterThan,
@@ -239,20 +325,15 @@ fn parse_operator_type(text: Option<&str>) -> OperatorType {
 }
 
 fn parse_alert_style(text: Option<&str>) -> ValidationAlertType {
-    match normalize_token(text) {
+    match normalize_token(text).as_deref() {
         Some("warning") => ValidationAlertType::Warning,
         Some("information") => ValidationAlertType::Information,
         _ => ValidationAlertType::Stop,
     }
 }
 
-fn normalize_token(value: Option<&str>) -> Option<&str> {
-    let value = value?.trim();
-    if value.is_empty() {
-        None
-    } else {
-        Some(value)
-    }
+fn normalize_token(value: Option<&str>) -> Option<String> {
+    value.map(|token| token.trim().to_ascii_lowercase())
 }
 
 fn normalize_formula_text(value: &str) -> Option<String> {

@@ -58,11 +58,7 @@ pub(crate) fn assign_hyperlink_address(data: &mut HyperlinkData, value: impl Int
 
 pub(crate) fn normalize_hyperlink_text(value: impl Into<String>) -> Option<String> {
     let value = value.into();
-    if value.is_empty() {
-        None
-    } else {
-        Some(value)
-    }
+    if value.is_empty() { None } else { Some(value) }
 }
 
 pub(crate) fn hyperlinks_overlap(left: &HyperlinkData, right: &HyperlinkData) -> bool {

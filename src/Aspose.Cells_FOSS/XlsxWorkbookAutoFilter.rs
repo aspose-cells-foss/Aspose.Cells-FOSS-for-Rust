@@ -19,7 +19,11 @@ pub(crate) fn apply_auto_filter_from_xml(
     worksheet: &mut Worksheet,
     doc: &roxmltree::Document<'_>,
 ) -> Result<(), CellsError> {
-    let Some(auto_filter_node) = doc.descendants().find(|n| n.has_tag_name("autoFilter")) else {
+    let Some(auto_filter_node) = doc
+        .root_element()
+        .children()
+        .find(|n| n.has_tag_name("autoFilter"))
+    else {
         return Ok(());
     };
     worksheet.auto_filter.range = auto_filter_node
@@ -39,6 +43,9 @@ pub(crate) fn apply_auto_filter_from_xml(
             .unwrap_or(0);
         let mut column = FilterColumnData {
             column_index,
+            suppress_button: column_node
+                .attribute("showButton")
+                .is_some_and(|v| v == "0" || v.eq_ignore_ascii_case("false")),
             hidden_button: column_node
                 .attribute("hiddenButton")
                 .map(|v| matches!(v, "1" | "true" | "TRUE"))
@@ -47,10 +54,37 @@ pub(crate) fn apply_auto_filter_from_xml(
         };
 
         if let Some(filters_node) = column_node.children().find(|n| n.has_tag_name("filters")) {
+            column.calendar_type = filters_node.attribute("calendarType").map(str::to_owned);
+            column.include_blanks = filters_node
+                .attribute("blank")
+                .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
             for filter_node in filters_node.children().filter(|n| n.has_tag_name("filter")) {
                 if let Some(value) = filter_node.attribute("val") {
                     column.filters.push(value.to_string());
                 }
+            }
+            // Date groups can coexist with ordinary values and blank cells.
+            for item in filters_node
+                .children()
+                .filter(|n| n.has_tag_name("dateGroupItem"))
+            {
+                column.date_group_items_xml.push_str("<dateGroupItem");
+                for name in [
+                    "year",
+                    "month",
+                    "day",
+                    "hour",
+                    "minute",
+                    "second",
+                    "dateTimeGrouping",
+                ] {
+                    if let Some(value) = item.attribute(name) {
+                        column
+                            .date_group_items_xml
+                            .push_str(&format!(r#" {name}="{}""#, xml_escape(value)));
+                    }
+                }
+                column.date_group_items_xml.push_str("/>");
             }
         }
 
@@ -78,6 +112,16 @@ pub(crate) fn apply_auto_filter_from_xml(
             }
         }
 
+        if let Some(icon) = column_node
+            .children()
+            .find(|n| n.has_tag_name("iconFilter"))
+        {
+            if let Some(set) = icon.attribute("iconSet") {
+                let id = icon.attribute("iconId").and_then(|v| v.parse().ok());
+                column.icon_filter = Some((set.to_owned(), id));
+            }
+        }
+
         if let Some(color_filter_node) = column_node
             .children()
             .find(|n| n.has_tag_name("colorFilter"))
@@ -89,7 +133,7 @@ pub(crate) fn apply_auto_filter_from_xml(
             column.color_filter.cell_color = color_filter_node
                 .attribute("cellColor")
                 .map(|v| matches!(v, "1" | "true" | "TRUE"))
-                .unwrap_or(false);
+                .unwrap_or(true);
         }
 
         if let Some(dynamic_filter_node) = column_node
@@ -197,13 +241,27 @@ fn filter_column_xml(column: &FilterColumnData) -> String {
     if column.hidden_button {
         xml.push_str(r#" hiddenButton="1""#);
     }
+    if column.suppress_button {
+        xml.push_str(r#" showButton="0""#);
+    }
     xml.push('>');
 
-    if !column.filters.is_empty() {
-        xml.push_str("<filters>");
+    if !column.filters.is_empty()
+        || column.include_blanks
+        || !column.date_group_items_xml.is_empty()
+    {
+        xml.push_str("<filters");
+        if column.include_blanks {
+            xml.push_str(r#" blank="1""#);
+        }
+        if let Some(calendar) = &column.calendar_type {
+            xml.push_str(&format!(r#" calendarType="{}""#, xml_escape(calendar)));
+        }
+        xml.push('>');
         for value in &column.filters {
             xml.push_str(&format!(r#"<filter val="{}"/>"#, xml_escape(value)));
         }
+        xml.push_str(&column.date_group_items_xml);
         xml.push_str("</filters>");
     }
 
@@ -223,14 +281,28 @@ fn filter_column_xml(column: &FilterColumnData) -> String {
         xml.push_str("</customFilters>");
     }
 
+    if let Some((icon_set, id)) = &column.icon_filter {
+        xml.push_str(&format!(
+            r#"<iconFilter iconSet="{}""#,
+            xml_escape(icon_set)
+        ));
+        if let Some(id) = id {
+            xml.push_str(&format!(r#" iconId="{id}""#));
+        }
+        xml.push_str("/>");
+    }
+
     if column.color_filter.enabled {
         xml.push_str("<colorFilter");
         if let Some(id) = column.color_filter.differential_style_id {
             xml.push_str(&format!(r#" dxfId="{id}""#));
         }
-        if column.color_filter.cell_color {
-            xml.push_str(r#" cellColor="1""#);
-        }
+        // Excel defaults to fill color, so font color requires an explicit zero.
+        xml.push_str(if column.color_filter.cell_color {
+            r#" cellColor="1""#
+        } else {
+            r#" cellColor="0""#
+        });
         xml.push_str("/>");
     }
 

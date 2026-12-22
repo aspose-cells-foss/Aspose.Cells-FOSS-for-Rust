@@ -39,6 +39,11 @@ impl<'a> FormatCondition<'a> {
 
     /// Sets the type.
     pub fn set_type(&mut self, value: FormatConditionType) {
+        if self.model().condition_type != value {
+            self.model_mut().original_expression_type = None;
+            self.model_mut().original_text_formula = None;
+            self.model_mut().original_fallback_formula = None;
+        }
         self.model_mut().condition_type = value;
     }
 
@@ -59,8 +64,12 @@ impl<'a> FormatCondition<'a> {
 
     /// Sets the formula1.
     pub fn set_formula1(&mut self, value: impl Into<String>) {
-        self.model_mut().formula1 =
-            FormatConditionCollection::normalize_formula(Some(value.into()));
+        let formula = FormatConditionCollection::normalize_formula(Some(value.into()));
+        if self.model().formula1 != formula {
+            self.model_mut().original_expression_type = None;
+            self.model_mut().original_text_formula = None;
+            self.model_mut().formula1 = formula;
+        }
     }
 
     /// Gets the formula2.
@@ -91,8 +100,14 @@ impl<'a> FormatCondition<'a> {
 
     /// Sets the time period.
     pub fn set_time_period(&mut self, value: impl Into<String>) {
-        self.model_mut().time_period =
-            FormatConditionCollection::normalize_text(Some(value.into()));
+        let period = FormatConditionCollection::normalize_text(Some(value.into()));
+        if self.model().time_period != period {
+            // The imported formula describes the old period.
+            if self.model().condition_type == FormatConditionType::TimePeriod {
+                self.model_mut().formula1 = None;
+            }
+            self.model_mut().time_period = period;
+        }
     }
 
     /// Gets a value indicating whether duplicate.
@@ -102,6 +117,9 @@ impl<'a> FormatCondition<'a> {
 
     /// Sets a value indicating whether duplicate.
     pub fn set_duplicate(&mut self, value: bool) {
+        if self.model().duplicate != value {
+            self.model_mut().original_fallback_formula = None;
+        }
         self.model_mut().duplicate = value;
     }
 
@@ -112,6 +130,9 @@ impl<'a> FormatCondition<'a> {
 
     /// Sets a value indicating whether top.
     pub fn set_top(&mut self, value: bool) {
+        if self.model().top != value {
+            self.model_mut().original_fallback_formula = None;
+        }
         self.model_mut().top = value;
     }
 
@@ -122,6 +143,9 @@ impl<'a> FormatCondition<'a> {
 
     /// Sets a value indicating whether percent.
     pub fn set_percent(&mut self, value: bool) {
+        if self.model().percent != value {
+            self.model_mut().original_fallback_formula = None;
+        }
         self.model_mut().percent = value;
     }
 
@@ -137,7 +161,10 @@ impl<'a> FormatCondition<'a> {
                 "Conditional formatting rank must be zero or greater.".to_string(),
             ));
         }
-        self.model_mut().rank = value;
+        if self.model().rank != value {
+            self.model_mut().original_fallback_formula = None;
+            self.model_mut().rank = value;
+        }
         Ok(())
     }
 

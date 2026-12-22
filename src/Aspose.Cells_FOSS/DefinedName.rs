@@ -4,6 +4,7 @@ use super::*;
 pub(crate) struct DefinedNameData {
     pub(crate) name: String,
     pub(crate) formula: String,
+    pub(crate) preserved_formula: Option<String>,
     pub(crate) local_sheet_index: Option<usize>,
     pub(crate) hidden: bool,
     pub(crate) comment: String,
@@ -47,6 +48,7 @@ impl<'a> DefinedName<'a> {
     /// Sets the formula.
     pub fn set_formula(&mut self, value: impl Into<String>) -> Result<(), CellsError> {
         self.model_mut().formula = DefinedNameUtility::normalize_formula(value)?;
+        self.model_mut().preserved_formula = None;
         Ok(())
     }
 

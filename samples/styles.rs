@@ -2,7 +2,7 @@
 mod common;
 
 use aspose_cells_foss_rust::{
-    BorderLineStyle, Borders, CellStyle, CellValue, Cells, CellsError, CellsMut, FillPattern, Font,
+    BorderLineStyle, Borders, CellStyle, Cells, CellsError, CellsMut, FillPattern, Font,
     FontUnderlineType, HorizontalAlignment, VerticalAlignment, Workbook,
 };
 use chrono::{TimeZone, Utc};
@@ -365,7 +365,7 @@ fn write_number_format_section(cells: &mut CellsMut<'_>) -> Result<(), CellsErro
 
     let mut built_in = demo_style();
     built_in.set_number(4);
-    write_number(cells, "G17", 98_765.432_1, &built_in)?;
+    write_number(cells, "G17", 98_765.4321, &built_in)?;
 
     let mut custom_units = demo_style();
     custom_units.set_custom("0.0\" kg\"");
@@ -396,7 +396,8 @@ fn write_misc_section(cells: &mut CellsMut<'_>) -> Result<(), CellsError> {
     hidden_formula.set_is_hidden(true);
     hidden_formula.set_number_format("0.00");
     let mut formula_cell = cells.get("C20")?;
-    formula_cell.put_formula_with_cached_value("=21*2", CellValue::Number(42.0))?;
+    formula_cell.put_number(42.0)?;
+    formula_cell.put_formula("=21*2")?;
     formula_cell.set_style(hidden_formula)?;
 
     let mut quote_prefix = demo_style();

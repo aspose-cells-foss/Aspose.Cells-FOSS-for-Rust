@@ -709,7 +709,7 @@ fn chart_body_xml(chart_type: &ChartType, escaped_range: &str) -> Result<String,
         ChartType::Unknown => {
             return Err(CellsError::InvalidInput(
                 "Unsupported chart type for live API.".to_string(),
-            ))
+            ));
         }
     })
 }

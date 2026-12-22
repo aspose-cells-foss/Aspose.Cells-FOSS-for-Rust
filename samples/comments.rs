@@ -38,12 +38,20 @@ fn main() -> Result<(), Box<dyn Error>> {
         comment3.set_is_visible(true);
         comment3.set_width(180.0)?;
         comment3.set_height(90.0)?;
+        {
+            // Position the box in pixels from the worksheet's top-left corner.
+            let mut shape = comment3.get_comment_shape();
+            shape.set_left_to_corner(240)?;
+            shape.set_top_to_corner(80)?;
+        }
 
         let comment4_index = comments.add_a1("B4")?;
         let mut comment4 = comments.get(comment4_index).expect("comment should exist");
         comment4.set_author("Mike");
         comment4.set_note("All unit tests passing. Ready for review.");
         comment4.set_is_visible(false);
+        comment4.set_width_cm(5.08)?;
+        comment4.set_height_inch(1.0)?;
     }
 
     workbook.save(&output_path)?;

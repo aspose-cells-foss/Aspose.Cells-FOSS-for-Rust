@@ -196,6 +196,10 @@ impl<'a> ListObject<'a> {
     /// Sets whether the first row of the table range is a header row.
     pub fn set_show_header_row(&mut self, value: bool) {
         let model = self.model_mut();
+        if model.has_headers != value {
+            model.original_filter_ref = None;
+            model.sort_state_xml.clear();
+        }
         model.has_headers = value;
         model.show_auto_filter = value;
     }
@@ -397,6 +401,10 @@ impl<'a> ListObject<'a> {
         model.end_column = end_column as u32;
         model.has_headers = has_headers;
         model.show_auto_filter = has_headers;
+        // Imported filter and sort ranges refer to the previous layout.
+        model.original_filter_ref = None;
+        model.sort_state_xml.clear();
+        model.filter_columns_xml.clear();
         model.columns = columns;
         Ok(())
     }

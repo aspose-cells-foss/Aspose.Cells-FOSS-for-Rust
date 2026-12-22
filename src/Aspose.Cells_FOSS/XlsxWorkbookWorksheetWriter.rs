@@ -1,21 +1,44 @@
 use super::*;
 
+// Excel can reject a numeric <v> when fixed-point formatting expands it
+// past 255 characters. Use the same representation for cells and caches.
+pub(crate) struct XlsxNumber(pub f64);
+
+impl std::fmt::Display for XlsxNumber {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let magnitude = self.0.abs();
+        if magnitude != 0.0 && !(1e-100..1e100).contains(&magnitude) {
+            write!(f, "{:E}", self.0)
+        } else {
+            write!(f, "{}", self.0)
+        }
+    }
+}
+
 pub(crate) fn normalize_formula(value: String) -> String {
     value.trim_start_matches('=').to_string()
 }
 
-pub(crate) fn formula_cached_value_xml(value: &CellValue, date_system: DateSystem) -> String {
+pub(crate) fn formula_cached_value_xml(
+    value: &CellValue,
+    date_system: DateSystem,
+    original_serial: Option<f64>,
+) -> String {
     match value {
-        CellValue::String(v) => format!("<v>{}</v>", xml_escape(v)),
-        CellValue::Error(v) => format!("<v>{}</v>", xml_escape(v)),
-        CellValue::Number(v) => format!("<v>{v}</v>"),
+        // Excel trims cached formula text on open unless <v> preserves whitespace.
+        CellValue::String(v) if xlsx_workbook_serializer_common::needs_xml_space_preserve(v) => {
+            format!(r#"<v xml:space="preserve">{}</v>"#, xml_escape(v))
+        }
+        CellValue::String(v) | CellValue::Error(v) => format!("<v>{}</v>", xml_escape(v)),
+        CellValue::Number(v) => format!("<v>{}</v>", XlsxNumber(*v)),
         CellValue::Bool(v) => {
             let b = if *v { 1 } else { 0 };
             format!("<v>{b}</v>")
         }
         CellValue::DateTime(v) => {
-            let serial = excel_serial_from_datetime(*v, date_system);
-            format!("<v>{serial}</v>")
+            let serial =
+                original_serial.unwrap_or_else(|| excel_serial_from_datetime(*v, date_system));
+            format!("<v>{}</v>", XlsxNumber(serial))
         }
         CellValue::Empty | CellValue::Formula(_) => String::new(),
     }
@@ -33,11 +56,26 @@ pub(crate) fn freeze_pane_xml(value: FreezePane) -> String {
     format!(r#"<pane{attrs} topLeftCell="{top_left_cell}" state="frozen"/>"#)
 }
 
-pub(crate) fn column_properties_xml(column: u32, properties: ColumnProperties) -> String {
-    let one_based = column + 1;
-    let mut attrs = format!(r#" min="{one_based}" max="{one_based}""#);
+pub(crate) fn column_properties_xml(
+    first: u32,
+    last: u32,
+    properties: worksheet::ColumnLayout,
+    style_index: Option<usize>,
+    outline_attributes: &str,
+) -> String {
+    let mut attrs = format!(r#" min="{}" max="{}""#, first + 1, last + 1);
+    attrs.push_str(outline_attributes);
+    if let Some(index) = style_index {
+        attrs.push_str(&format!(r#" style="{index}""#));
+    }
     if let Some(width) = properties.width {
-        attrs.push_str(&format!(r#" width="{width}" customWidth="1""#));
+        attrs.push_str(&format!(r#" width="{width}""#));
+    }
+    if properties.custom_width {
+        attrs.push_str(r#" customWidth="1""#);
+    }
+    if properties.best_fit {
+        attrs.push_str(r#" bestFit="1""#);
     }
     if properties.hidden {
         attrs.push_str(r#" hidden="1""#);
@@ -127,7 +165,7 @@ pub(crate) fn style_attribute_for_cell(
     default_style: &CellStyle,
     style_index_map: &HashMap<CellStyle, usize>,
 ) -> String {
-    let Some(style) = style.filter(|style| *style != default_style) else {
+    let Some(style) = style else {
         return String::new();
     };
 
@@ -138,6 +176,10 @@ pub(crate) fn style_attribute_for_cell(
         {
             return format!(r#" s="{index}""#);
         }
+    }
+
+    if style == default_style {
+        return String::new();
     }
 
     style_index_map

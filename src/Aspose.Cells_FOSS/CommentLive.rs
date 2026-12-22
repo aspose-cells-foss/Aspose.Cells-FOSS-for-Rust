@@ -9,6 +9,8 @@ pub(crate) struct CommentData {
     pub visible: bool,
     pub width: f64,
     pub height: f64,
+    pub left_to_corner: f64,
+    pub top_to_corner: f64,
 }
 
 impl Default for CommentData {
@@ -21,6 +23,8 @@ impl Default for CommentData {
             visible: false,
             width: 129.0,
             height: 75.0,
+            left_to_corner: 79.0,
+            top_to_corner: 2.0,
         }
     }
 }

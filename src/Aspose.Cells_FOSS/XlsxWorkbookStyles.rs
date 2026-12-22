@@ -40,6 +40,25 @@ type ParsedFontInfo = (
     Option<String>,
 );
 
+// Style IDs are positional. Use the standard fallback for unsupported extensions
+// in place, without counting both Choice and Fallback or skipping a style.
+fn style_entries<'a, 'input: 'a>(
+    table: roxmltree::Node<'a, 'input>,
+    name: &'static str,
+) -> impl Iterator<Item = roxmltree::Node<'a, 'input>> {
+    const MC: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
+    table
+        .children()
+        .flat_map(|node| {
+            let fallback = node
+                .has_tag_name((MC, "AlternateContent"))
+                .then(|| node.children().find(|n| n.has_tag_name((MC, "Fallback"))))
+                .flatten();
+            std::iter::once(node).chain(fallback.into_iter().flat_map(|n| n.children()))
+        })
+        .filter(move |n| n.has_tag_name(name))
+}
+
 pub(crate) fn parse_differential_style_infos(xml: &str) -> Result<Vec<CellStyle>, CellsError> {
     let doc = roxmltree::Document::parse(xml).map_err(|_| CellsError::Unsupported("xlsx load"))?;
     let mut styles = Vec::new();
@@ -47,10 +66,7 @@ pub(crate) fn parse_differential_style_infos(xml: &str) -> Result<Vec<CellStyle>
         return Ok(styles);
     };
 
-    for dxf in dxfs
-        .children()
-        .filter(|n| n.is_element() && n.has_tag_name("dxf"))
-    {
+    for dxf in style_entries(dxfs, "dxf") {
         let mut style = CellStyle::default();
         if let Some(font) = dxf
             .children()
@@ -166,7 +182,12 @@ pub(crate) fn parse_differential_style_infos(xml: &str) -> Result<Vec<CellStyle>
 pub(crate) fn parse_style_infos(xml: &str) -> Result<Vec<ParsedStyleInfo>, CellsError> {
     let doc = roxmltree::Document::parse(xml).map_err(|_| CellsError::Unsupported("xlsx load"))?;
     let mut custom_formats = HashMap::new();
-    for num_fmt in doc.descendants().filter(|n| n.has_tag_name("numFmt")) {
+    for num_fmt in doc
+        .root_element()
+        .children()
+        .filter(|n| n.has_tag_name("numFmts"))
+        .flat_map(|formats| style_entries(formats, "numFmt"))
+    {
         if let (Some(id), Some(code)) = (
             num_fmt.attribute("numFmtId"),
             num_fmt.attribute("formatCode"),
@@ -185,9 +206,7 @@ pub(crate) fn parse_style_infos(xml: &str) -> Result<Vec<ParsedStyleInfo>, Cells
         .descendants()
         .find(|n| n.has_tag_name("fonts"))
         .map(|fonts| {
-            fonts
-                .children()
-                .filter(|n| n.is_element() && n.has_tag_name("font"))
+            style_entries(fonts, "font")
                 .map(|font| {
                     (
                         font.children()
@@ -225,9 +244,7 @@ pub(crate) fn parse_style_infos(xml: &str) -> Result<Vec<ParsedStyleInfo>, Cells
         .descendants()
         .find(|n| n.has_tag_name("fills"))
         .map(|fills| {
-            fills
-                .children()
-                .filter(|n| n.is_element() && n.has_tag_name("fill"))
+            style_entries(fills, "fill")
                 .map(|fill| {
                     let pattern_fill = fill
                         .children()
@@ -259,9 +276,7 @@ pub(crate) fn parse_style_infos(xml: &str) -> Result<Vec<ParsedStyleInfo>, Cells
         .descendants()
         .find(|n| n.has_tag_name("borders"))
         .map(|borders| {
-            borders
-                .children()
-                .filter(|n| n.is_element() && n.has_tag_name("border"))
+            style_entries(borders, "border")
                 .map(|border| Borders {
                     left: read_border_side(&border, "left"),
                     right: read_border_side(&border, "right"),
@@ -279,11 +294,7 @@ pub(crate) fn parse_style_infos(xml: &str) -> Result<Vec<ParsedStyleInfo>, Cells
         })
         .unwrap_or_default();
 
-    for (idx, xf) in cell_xfs
-        .children()
-        .filter(|n| n.is_element() && n.has_tag_name("xf"))
-        .enumerate()
-    {
+    for xf in style_entries(cell_xfs, "xf") {
         let num_fmt_id = xf
             .attribute("numFmtId")
             .and_then(|v| v.parse::<u32>().ok())
@@ -377,8 +388,7 @@ pub(crate) fn parse_style_infos(xml: &str) -> Result<Vec<ParsedStyleInfo>, Cells
                 .cloned()
                 .unwrap_or((FillPattern::None, None, None));
         let border = borders.get(border_id).cloned().unwrap_or_default();
-        let is_date = idx == 1
-            || is_date_num_fmt_id(num_fmt_id)
+        let is_date = is_date_num_fmt_id(num_fmt_id)
             || number_format.as_deref().is_some_and(looks_like_date_format);
         styles.push(ParsedStyleInfo {
             number,
@@ -462,7 +472,8 @@ pub(crate) fn style_from_parsed_info(info: &ParsedStyleInfo) -> CellStyle {
 }
 
 pub(crate) fn collect_differential_styles(workbook: &Workbook) -> Vec<CellStyle> {
-    let mut styles = Vec::new();
+    // The imported stylesheet is retained, so its existing DXF indices are fixed.
+    let mut styles = workbook.original_differential_styles.clone();
     for worksheet in workbook.worksheets() {
         for formatting in &worksheet.conditional_formattings {
             for condition in &formatting.conditions {

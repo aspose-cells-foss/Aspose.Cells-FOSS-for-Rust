@@ -566,21 +566,6 @@ impl<'a> CellMut<'a> {
         self.put_string(value)
     }
 
-    /// Sets formula with cached value.
-    pub fn put_formula_with_cached_value(
-        &mut self,
-        formula: impl Into<String>,
-        cached_value: CellValue,
-    ) -> Result<(), CellsError> {
-        self.worksheet.set_cell_formula_with_cached_value(
-            self.row,
-            self.column,
-            formula.into(),
-            cached_value,
-        );
-        Ok(())
-    }
-
     /// Sets the associated value.
     pub fn set_style(&mut self, style: CellStyle) -> Result<(), CellsError> {
         self.worksheet.set_cell_style(self.row, self.column, style);
@@ -927,7 +912,7 @@ fn parse_converted_bool(value: &str) -> Option<bool> {
     }
 }
 
-fn parse_converted_datetime(value: &str) -> Option<DateTime<Utc>> {
+pub(super) fn parse_converted_datetime(value: &str) -> Option<DateTime<Utc>> {
     let trimmed = value.trim();
     if let Ok(date_time_value) = chrono::DateTime::parse_from_rfc3339(trimmed) {
         return Some(date_time_value.with_timezone(&Utc));

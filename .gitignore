@@ -1,0 +1,17 @@
+# Build and sample output
+/target/
+/target_*/
+/output/
+/logs/
+
+# Local reference sources and workbooks (keep test fixtures trackable)
+/c#src/
+/c#tests/
+/c#samples/
+/Input/
+/inputxlsx*/
+
+# Local tool and scratch directories
+/.codex_tmp/
+/.kilo/
+/.tmp_*/

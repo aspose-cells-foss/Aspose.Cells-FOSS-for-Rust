@@ -1,7 +1,7 @@
 #[path = "common.rs"]
 mod common;
 
-use aspose_cells_foss_rust::{CellValue, Workbook};
+use aspose_cells_foss_rust::Workbook;
 use chrono::{TimeZone, Utc};
 use std::error::Error;
 
@@ -24,9 +24,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         cells.get("D1")?.put_value_decimal(12.5)?;
         cells.get("E1")?.put_value_date_time(timestamp)?;
         cells.get("F1")?.put_value_i32(10)?;
-        cells
-            .get("G1")?
-            .put_formula_with_cached_value("=F1*2", CellValue::Number(20.0))?;
+        let mut formula_cell = cells.get("G1")?;
+        formula_cell.put_number(20.0)?;
+        formula_cell.put_formula("=F1*2")?;
     }
     workbook.save(&output_path)?;
 

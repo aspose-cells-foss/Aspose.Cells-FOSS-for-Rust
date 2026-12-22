@@ -4,15 +4,18 @@ use super::*;
 /// Represents workbook properties.
 pub struct WorkbookProperties {
     pub(crate) code_name: String,
+    pub(crate) date_compatibility: Option<bool>,
     pub(crate) show_objects: String,
     pub(crate) filter_privacy: bool,
     pub(crate) show_border_unselected_tables: bool,
-    pub(crate) show_ink_annotation: bool,
+    pub(crate) show_ink_annotation: Option<bool>,
     pub(crate) backup_file: bool,
-    pub(crate) save_external_link_values: bool,
+    pub(crate) save_external_link_values: Option<bool>,
+    pub(crate) refresh_all_connections: Option<bool>,
     pub(crate) update_links: String,
     pub(crate) hide_pivot_field_list: bool,
     pub(crate) default_theme_version: Option<u32>,
+    pub(crate) auto_compress_pictures: Option<bool>,
     pub(crate) view: WorkbookView,
     pub(crate) calculation: CalculationProperties,
 }
@@ -90,12 +93,12 @@ impl WorkbookProperties {
 
     /// Gets a value indicating whether show ink annotation.
     pub fn get_show_ink_annotation(&self) -> bool {
-        self.show_ink_annotation
+        self.show_ink_annotation.unwrap_or(true)
     }
 
     /// Sets a value indicating whether show ink annotation.
     pub fn set_show_ink_annotation(&mut self, value: bool) {
-        self.show_ink_annotation = value;
+        self.show_ink_annotation = Some(value);
     }
 
     /// Gets a value indicating whether backup file.
@@ -120,12 +123,12 @@ impl WorkbookProperties {
 
     /// Gets a value indicating whether save external link values.
     pub fn get_save_external_link_values(&self) -> bool {
-        self.save_external_link_values
+        self.save_external_link_values.unwrap_or(true)
     }
 
     /// Sets a value indicating whether save external link values.
     pub fn set_save_external_link_values(&mut self, value: bool) {
-        self.save_external_link_values = value;
+        self.save_external_link_values = Some(value);
     }
 
     /// Gets the update links.

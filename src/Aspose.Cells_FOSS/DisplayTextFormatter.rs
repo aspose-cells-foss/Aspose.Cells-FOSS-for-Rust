@@ -1,4 +1,4 @@
-use super::{display_string_for_cell, CellStyle, CellValue};
+use super::{CellStyle, CellValue, display_string_for_cell};
 
 #[derive(Default, Clone, PartialEq)]
 pub struct DisplayTextFormatter {}

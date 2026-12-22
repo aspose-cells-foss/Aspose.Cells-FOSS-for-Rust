@@ -4,6 +4,9 @@ use super::*;
 /// Represents worksheet print and page-layout settings.
 pub struct PageSetup {
     pub(crate) model: PageSetupModel,
+    pub(crate) explicit_margins: bool,
+    pub(crate) original_print_area_formula: Option<String>,
+    pub(crate) original_print_titles_formula: Option<String>,
 }
 
 impl PageSetup {
@@ -62,6 +65,7 @@ impl PageSetup {
             ));
         }
         self.model.first_page_number = value;
+        self.model.use_first_page_number = value.map(|_| true);
         Ok(())
     }
 
@@ -83,6 +87,9 @@ impl PageSetup {
             ));
         }
         self.model.scale = value;
+        if value.is_some() && self.model.fit_to_page == Some(true) {
+            self.model.fit_to_page = Some(false);
+        }
         Ok(())
     }
 
@@ -104,6 +111,7 @@ impl PageSetup {
             ));
         }
         self.model.fit_to_width = value;
+        self.update_fit_mode(value);
         Ok(())
     }
 
@@ -125,7 +133,16 @@ impl PageSetup {
             ));
         }
         self.model.fit_to_height = value;
+        self.update_fit_mode(value);
         Ok(())
+    }
+
+    fn update_fit_mode(&mut self, value: Option<i32>) {
+        if value.is_some() {
+            self.model.fit_to_page = Some(true);
+        } else if self.model.fit_to_width.is_none() && self.model.fit_to_height.is_none() {
+            self.model.fit_to_page = None;
+        }
     }
 
     /// Gets the print area reference.
@@ -140,6 +157,7 @@ impl PageSetup {
 
     /// Sets the print area reference.
     pub fn set_print_area(&mut self, value: impl Into<String>) {
+        self.original_print_area_formula = None;
         self.model.print_area = Self::normalize_text(value.into());
     }
 
@@ -155,6 +173,7 @@ impl PageSetup {
 
     /// Sets the repeating title rows reference.
     pub fn set_print_title_rows(&mut self, value: impl Into<String>) {
+        self.original_print_titles_formula = None;
         self.model.print_title_rows = Self::normalize_text(value.into());
     }
 
@@ -170,6 +189,7 @@ impl PageSetup {
 
     /// Sets the repeating title columns reference.
     pub fn set_print_title_columns(&mut self, value: impl Into<String>) {
+        self.original_print_titles_formula = None;
         self.model.print_title_columns = Self::normalize_text(value.into());
     }
 
@@ -492,6 +512,7 @@ impl PageSetup {
     /// Sets whether gridlines are printed.
     pub fn set_print_gridlines(&mut self, value: bool) {
         self.model.print_options.grid_lines = value;
+        self.model.print_options.grid_lines_set = value.then_some(true);
     }
 
     /// Gets whether row and column headings are printed.
@@ -566,7 +587,7 @@ impl PageSetup {
                 "Horizontal page break row index must be non-negative.".to_string(),
             ));
         }
-        Self::add_distinct(&mut self.model.horizontal_page_breaks, row_index);
+        Self::add_distinct(&mut self.model.horizontal_page_breaks, row_index, 16_383);
         Ok(())
     }
 
@@ -577,7 +598,11 @@ impl PageSetup {
                 "Vertical page break column index must be non-negative.".to_string(),
             ));
         }
-        Self::add_distinct(&mut self.model.vertical_page_breaks, column_index);
+        Self::add_distinct(
+            &mut self.model.vertical_page_breaks,
+            column_index,
+            1_048_575,
+        );
         Ok(())
     }
 
@@ -591,15 +616,23 @@ impl PageSetup {
         self.model.vertical_page_breaks.clear();
     }
 
-    pub(crate) fn get_ordered_breaks(values: &[i32]) -> Vec<i32> {
-        let mut ordered = values.to_vec();
+    fn get_ordered_breaks(values: &[PageBreakModel]) -> Vec<i32> {
+        // Multiple partial breaks can share a row or column index.
+        let mut ordered: Vec<_> = values.iter().map(|brk| brk.id).collect();
         ordered.sort_unstable();
+        ordered.dedup();
         ordered
     }
 
-    fn add_distinct(collection: &mut Vec<i32>, value: i32) {
-        if !collection.contains(&value) {
-            collection.push(value);
+    fn add_distinct(collection: &mut Vec<PageBreakModel>, id: i32, max: u32) {
+        if !collection.iter().any(|brk| brk.id == id) {
+            collection.push(PageBreakModel {
+                id,
+                min: None,
+                max: Some(max),
+                manual: true,
+                pivot: false,
+            });
         }
     }
 

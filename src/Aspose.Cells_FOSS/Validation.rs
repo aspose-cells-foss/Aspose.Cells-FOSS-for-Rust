@@ -42,6 +42,10 @@ impl<'a> Validation<'a> {
 
     /// Sets the type.
     pub fn set_type(&mut self, value: ValidationType) {
+        self.model_mut().is_checkbox = false;
+        if value != ValidationType::List {
+            self.model_mut().alternate_list_xml = None;
+        }
         self.model_mut().validation_type = value;
     }
 
@@ -72,6 +76,7 @@ impl<'a> Validation<'a> {
 
     /// Sets the formula1.
     pub fn set_formula1(&mut self, value: impl Into<String>) {
+        self.model_mut().alternate_list_xml = None;
         self.model_mut().formula1 = Self::normalize_formula(Some(value.into()));
     }
 
@@ -188,10 +193,6 @@ impl<'a> Validation<'a> {
 
     fn normalize_text(value: Option<String>) -> Option<String> {
         let value = value?;
-        if value.is_empty() {
-            None
-        } else {
-            Some(value)
-        }
+        if value.is_empty() { None } else { Some(value) }
     }
 }

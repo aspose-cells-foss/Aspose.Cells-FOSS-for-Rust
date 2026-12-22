@@ -7,6 +7,7 @@ pub(crate) struct RelationshipRecord {
     pub id: String,
     pub relationship_type: String,
     pub target: String,
+    pub external: bool,
 }
 
 pub(crate) fn write_zip_entry(
@@ -26,27 +27,123 @@ pub(crate) fn read_zip_entry_to_string(
     zip: &mut ZipArchive<impl Read + Seek>,
     path: &str,
 ) -> Result<String, CellsError> {
-    let mut entry = zip
-        .by_name(path)
-        .map_err(|_| CellsError::Unsupported("xlsx load"))?;
-    let mut content = String::new();
-    entry
-        .read_to_string(&mut content)
-        .map_err(|_| CellsError::Unsupported("xlsx load"))?;
-    Ok(content)
+    String::from_utf8(read_zip_entry_to_bytes(zip, path)?)
+        .map_err(|_| CellsError::Unsupported("xlsx load"))
+}
+
+// The writer emits Transitional OOXML. Map Strict namespace declarations and
+// relationship types on import, leaving cell text and link targets untouched.
+fn normalize_strict_namespaces(xml: &mut String, relationships: bool) {
+    const STRICT: &str = "http://purl.oclc.org/ooxml/";
+    if !xml.contains(STRICT) {
+        return;
+    }
+    let mut replacements = Vec::new();
+    for (start, _) in xml.match_indices(STRICT) {
+        let Some(before) = xml[..start].strip_suffix(['"', '\'']) else {
+            continue;
+        };
+        let Some(before) = before.trim_end().strip_suffix('=') else {
+            continue;
+        };
+        let attr = before.split_whitespace().next_back().unwrap_or_default();
+        // A graphicData URI identifies the payload namespace, e.g. a SmartArt diagram.
+        let graphic_uri = attr == "uri"
+            && before.rsplit_once('<').is_some_and(|(_, tag)| {
+                tag.split_whitespace()
+                    .next()
+                    .is_some_and(|name| name == "graphicData" || name.ends_with(":graphicData"))
+            });
+        if !(attr == "xmlns"
+            || attr.starts_with("xmlns:")
+            || (relationships && attr == "Type")
+            || graphic_uri)
+        {
+            continue;
+        }
+        if !before
+            .rfind(['<', '>'])
+            .is_some_and(|i| before.as_bytes()[i] == b'<')
+        {
+            continue;
+        }
+        let tail = &xml[start + STRICT.len()..];
+        // Strict uses camel case for both the property parts and their relationships.
+        let uri = tail.split(['"', '\'']).next().unwrap_or_default();
+        let property_uri = match uri {
+            "officeDocument/extendedProperties" => {
+                "http://schemas.openxmlformats.org/officeDocument/2006/extended-properties"
+            }
+            "officeDocument/customProperties" => {
+                "http://schemas.openxmlformats.org/officeDocument/2006/custom-properties"
+            }
+            "officeDocument/relationships/extendedProperties" => {
+                "http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties"
+            }
+            "officeDocument/relationships/customProperties" => {
+                "http://schemas.openxmlformats.org/officeDocument/2006/relationships/custom-properties"
+            }
+            _ => "",
+        };
+        if !property_uri.is_empty() {
+            replacements.push((start..start + STRICT.len() + uri.len(), property_uri));
+            continue;
+        }
+        let Some((family, _)) = tail.split_once('/') else {
+            continue;
+        };
+        let prefix = match family {
+            "officeDocument" => "http://schemas.openxmlformats.org/officeDocument/2006",
+            "spreadsheetml" => "http://schemas.openxmlformats.org/spreadsheetml/2006",
+            "drawingml" => "http://schemas.openxmlformats.org/drawingml/2006",
+            _ => continue,
+        };
+        replacements.push((start..start + STRICT.len() + family.len(), prefix));
+    }
+    for (range, prefix) in replacements.into_iter().rev() {
+        xml.replace_range(range, prefix);
+    }
 }
 
 pub(crate) fn read_zip_entry_to_bytes(
     zip: &mut ZipArchive<impl Read + Seek>,
     path: &str,
 ) -> Result<Vec<u8>, CellsError> {
-    let mut entry = zip
-        .by_name(path)
-        .map_err(|_| CellsError::Unsupported("xlsx load"))?;
+    // Some producers pair Sheet1.xml with _rels/sheet1.xml.rels. Prefer the
+    // exact ZIP entry and only scan for an ASCII case variant on a miss.
     let mut content = Vec::new();
-    entry
-        .read_to_end(&mut content)
-        .map_err(|_| CellsError::Unsupported("xlsx load"))?;
+    let mut read = |entry: &mut zip::read::ZipFile<'_>| {
+        entry
+            .read_to_end(&mut content)
+            .map_err(|_| CellsError::Unsupported("xlsx load"))
+    };
+    let missing = match zip.by_name(path) {
+        Ok(mut entry) => {
+            read(&mut entry)?;
+            false
+        }
+        Err(zip::result::ZipError::FileNotFound) => true,
+        Err(_) => return Err(CellsError::Unsupported("xlsx load")),
+    };
+    if missing {
+        let name = zip
+            .file_names()
+            .find(|name| name.eq_ignore_ascii_case(path))
+            .ok_or(CellsError::Unsupported("xlsx load"))?
+            .to_owned();
+        let mut entry = zip
+            .by_name(&name)
+            .map_err(|_| CellsError::Unsupported("xlsx load"))?;
+        read(&mut entry)?;
+    }
+    if path.ends_with(".xml") || path.ends_with(".rels") {
+        let mut xml = match String::from_utf8(content) {
+            Ok(xml) => xml,
+            Err(error) => return Ok(error.into_bytes()),
+        };
+        normalize_strict_namespaces(&mut xml, path.ends_with(".rels"));
+        return Ok(xml.into_bytes());
+    }
     Ok(content)
 }
 
@@ -64,10 +161,24 @@ pub(crate) fn parse_relationship_records(xml: &str) -> Result<Vec<RelationshipRe
     let mut rels = Vec::new();
     for node in doc.descendants().filter(|n| n.has_tag_name("Relationship")) {
         if let (Some(id), Some(target)) = (node.attribute("Id"), node.attribute("Target")) {
+            let relationship_type = node.attribute("Type").unwrap_or_default();
+            let external = node.attribute("TargetMode") == Some("External");
+            // Excel can leave NULL placeholders after removing threaded comments.
+            if !external
+                && target == "NULL"
+                && matches!(
+                    relationship_type,
+                    "http://schemas.microsoft.com/office/2017/10/relationships/person"
+                        | "http://schemas.microsoft.com/office/2017/10/relationships/threadedComment"
+                )
+            {
+                continue;
+            }
             rels.push(RelationshipRecord {
                 id: id.to_string(),
-                relationship_type: node.attribute("Type").unwrap_or_default().to_string(),
+                relationship_type: relationship_type.to_string(),
                 target: target.to_string(),
+                external,
             });
         }
     }
@@ -75,9 +186,8 @@ pub(crate) fn parse_relationship_records(xml: &str) -> Result<Vec<RelationshipRe
 }
 
 pub(crate) fn parse_content_type_overrides(
-    xml: &str,
-) -> Result<BTreeMap<String, String>, CellsError> {
-    let doc = roxmltree::Document::parse(xml).map_err(|_| CellsError::Unsupported("xlsx load"))?;
+    doc: &roxmltree::Document<'_>,
+) -> BTreeMap<String, String> {
     let mut overrides = BTreeMap::new();
     for node in doc.descendants().filter(|n| n.has_tag_name("Override")) {
         if let (Some(part_name), Some(content_type)) =
@@ -89,7 +199,7 @@ pub(crate) fn parse_content_type_overrides(
             );
         }
     }
-    Ok(overrides)
+    overrides
 }
 
 pub(crate) fn parse_workbook_sheets(
@@ -153,17 +263,46 @@ pub(crate) fn preserve_original_sheet_identity(workbook: &Workbook) -> bool {
     true
 }
 
-pub(crate) fn worksheet_part_path(worksheet: &Worksheet, index: usize) -> String {
-    worksheet.original_part_path.clone().unwrap_or_else(|| {
-        if worksheet.is_chartsheet() {
-            format!("xl/chartsheets/sheet{}.xml", index + 1)
-        } else {
-            format!("xl/worksheets/sheet{}.xml", index + 1)
-        }
-    })
+pub(crate) fn worksheet_part_paths(workbook: &Workbook) -> Vec<String> {
+    // Reserve every imported path before assigning paths to new worksheets.
+    let mut used_paths: std::collections::BTreeSet<String> = workbook
+        .worksheets()
+        .iter()
+        .filter_map(|worksheet| worksheet.original_part_path.clone())
+        .chain(
+            workbook
+                .preserved_package_parts
+                .iter()
+                .map(|part| part.path.clone()),
+        )
+        .collect();
+
+    workbook
+        .worksheets()
+        .iter()
+        .enumerate()
+        .map(|(index, worksheet)| {
+            if let Some(path) = &worksheet.original_part_path {
+                return path.clone();
+            }
+            let directory = if worksheet.is_chartsheet() {
+                "chartsheets"
+            } else {
+                "worksheets"
+            };
+            let mut number = index + 1;
+            loop {
+                let path = format!("xl/{directory}/sheet{number}.xml");
+                if used_paths.insert(path.clone()) {
+                    return path;
+                }
+                number += 1;
+            }
+        })
+        .collect()
 }
 
-pub(crate) fn parse_workbook_date_system(xml: &str) -> Result<DateSystem, CellsError> {
+pub(crate) fn parse_workbook_date_system(xml: &str) -> Result<(DateSystem, bool), CellsError> {
     let doc = roxmltree::Document::parse(xml).map_err(|_| CellsError::Unsupported("xlsx load"))?;
     let uses_1904 = doc
         .descendants()
@@ -171,11 +310,13 @@ pub(crate) fn parse_workbook_date_system(xml: &str) -> Result<DateSystem, CellsE
         .and_then(|node| node.attribute("date1904"))
         .map(|v| matches!(v, "1" | "true" | "TRUE"))
         .unwrap_or(false);
-    Ok(if uses_1904 {
+    let system = if uses_1904 {
         DateSystem::Mac1904
     } else {
         DateSystem::Windows1900
-    })
+    };
+    let strict = doc.root_element().attribute("conformance") == Some("strict");
+    Ok((system, strict))
 }
 
 pub(crate) fn parse_workbook_protection(
@@ -249,8 +390,27 @@ pub(crate) fn apply_workbook_metadata_from_workbook_xml(
     xml: &str,
 ) -> Result<(), CellsError> {
     let doc = roxmltree::Document::parse(xml).map_err(|_| CellsError::Unsupported("xlsx load"))?;
+    // Excel can resolve relative external links against the saved absPath.
+    // Keep its compatibility wrapper, including inherited prefixes in Requires.
+    if workbook.raw_external_references_xml.is_some() {
+        const MC: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
+        const X15AC: &str = "http://schemas.microsoft.com/office/spreadsheetml/2010/11/ac";
+        if let Some(base) = doc.root_element().children().find(|node| {
+            node.has_tag_name((MC, "AlternateContent"))
+                && node
+                    .descendants()
+                    .any(|n| n.has_tag_name((X15AC, "absPath")))
+        }) {
+            workbook.raw_external_link_base_xml = Some(
+                xlsx_workbook_serializer::namespaced_xml_fragment(xml, base)?,
+            );
+        }
+    }
     if let Some(node) = doc.descendants().find(|n| n.has_tag_name("workbookPr")) {
         workbook.properties.code_name = node.attribute("codeName").unwrap_or_default().to_string();
+        workbook.properties.date_compatibility = node
+            .attribute("dateCompatibility")
+            .map(parse_bool_attr_value);
         workbook.properties.show_objects = node
             .attribute("showObjects")
             .unwrap_or_default()
@@ -258,25 +418,46 @@ pub(crate) fn apply_workbook_metadata_from_workbook_xml(
         workbook.properties.filter_privacy = attr_bool(node, "filterPrivacy");
         workbook.properties.show_border_unselected_tables =
             attr_bool(node, "showBorderUnselectedTables");
-        workbook.properties.show_ink_annotation = attr_bool(node, "showInkAnnotation");
+        workbook.properties.show_ink_annotation = node
+            .attribute("showInkAnnotation")
+            .map(parse_bool_attr_value);
         workbook.properties.backup_file = attr_bool(node, "backupFile");
-        workbook.properties.save_external_link_values = attr_bool(node, "saveExternalLinkValues");
+        workbook.properties.save_external_link_values = node
+            .attribute("saveExternalLinkValues")
+            .map(parse_bool_attr_value);
+        workbook.properties.refresh_all_connections = node
+            .attribute("refreshAllConnections")
+            .map(parse_bool_attr_value);
         workbook.properties.update_links = node
             .attribute("updateLinks")
             .unwrap_or_default()
             .to_string();
         workbook.properties.hide_pivot_field_list = attr_bool(node, "hidePivotFieldList");
+        workbook.properties.auto_compress_pictures = node
+            .attribute("autoCompressPictures")
+            .map(|_| attr_bool(node, "autoCompressPictures"));
         workbook.properties.default_theme_version = node
             .attribute("defaultThemeVersion")
             .and_then(|v| v.parse::<u32>().ok());
     }
-    if let Some(node) = doc.descendants().find(|n| n.has_tag_name("workbookView")) {
-        workbook.properties.view.x_window = node.attribute("xWindow").and_then(|v| v.parse().ok());
-        workbook.properties.view.y_window = node.attribute("yWindow").and_then(|v| v.parse().ok());
+    let mut views = doc
+        .root_element()
+        .children()
+        .filter(|node| node.has_tag_name("bookViews"))
+        .flat_map(|node| node.children())
+        .filter(|node| node.has_tag_name("workbookView"));
+    if let Some(node) = views.next() {
+        for view in views {
+            workbook.properties.view.additional_views_xml.push_str(
+                &xlsx_workbook_serializer::namespaced_xml_fragment(xml, view)?,
+            );
+        }
+        workbook.properties.view.x_window = node.attribute("xWindow").and_then(window_integer);
+        workbook.properties.view.y_window = node.attribute("yWindow").and_then(window_integer);
         workbook.properties.view.window_width =
-            node.attribute("windowWidth").and_then(|v| v.parse().ok());
+            node.attribute("windowWidth").and_then(window_integer);
         workbook.properties.view.window_height =
-            node.attribute("windowHeight").and_then(|v| v.parse().ok());
+            node.attribute("windowHeight").and_then(window_integer);
         workbook.properties.view.active_tab = node
             .attribute("activeTab")
             .and_then(|v| v.parse().ok())
@@ -327,21 +508,27 @@ pub(crate) fn apply_workbook_metadata_from_workbook_xml(
     Ok(())
 }
 
-pub(crate) fn content_types_xml(workbook: &Workbook) -> String {
+pub(crate) fn content_types_xml(
+    workbook: &Workbook,
+    sheet_paths: &[String],
+    chart_paths: &[Vec<String>],
+    comment_paths: &[CommentPartPaths],
+    write_styles: bool,
+) -> String {
     let mut xml = String::from(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">"#,
     );
     xml.push_str(r#"<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>"#);
     xml.push_str(r#"<Default Extension="xml" ContentType="application/xml"/>"#);
-    if workbook
+    let has_binary_default = workbook
         .worksheets()
         .iter()
         .any(|worksheet| worksheet.page_setup.model.printer_settings_part.is_some())
         || workbook
             .preserved_package_parts
             .iter()
-            .any(|part| part.path.ends_with(".bin"))
-    {
+            .any(|part| part.path.ends_with(".bin"));
+    if has_binary_default {
         xml.push_str(
             r#"<Default Extension="bin" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.printerSettings"/>"#,
         );
@@ -349,6 +536,9 @@ pub(crate) fn content_types_xml(workbook: &Workbook) -> String {
     let mut picture_extensions = workbook
         .worksheets()
         .iter()
+        // Original drawings use preserved media paths, not regenerated pictures.
+        // Do not declare formats for picture models that are not written out.
+        .filter(|worksheet| worksheet.original_drawing_xml.is_none())
         .flat_map(|worksheet| {
             worksheet
                 .pictures
@@ -388,13 +578,20 @@ pub(crate) fn content_types_xml(workbook: &Workbook) -> String {
     picture_extensions.sort();
     picture_extensions.dedup();
     for extension in picture_extensions {
+        if extension == "bin" && has_binary_default {
+            continue;
+        }
         xml.push_str(&format!(
             r#"<Default Extension="{}" ContentType="{}"/>"#,
             extension,
             picture_content_type(&extension)
         ));
     }
-    if workbook.worksheets().iter().any(worksheet_uses_comments) {
+    if workbook
+        .worksheets()
+        .iter()
+        .any(|sheet| worksheet_legacy_drawing_xml(sheet).is_some())
+    {
         xml.push_str(
             r#"<Default Extension="vml" ContentType="application/vnd.openxmlformats-officedocument.vmlDrawing"/>"#,
         );
@@ -405,33 +602,50 @@ pub(crate) fn content_types_xml(workbook: &Workbook) -> String {
             r#"<Override PartName="/xl/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>"#,
         );
     }
-    xml.push_str(r#"<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>"#);
+    if write_styles {
+        xml.push_str(r#"<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>"#);
+    }
     xml.push_str(r#"<Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/>"#);
-    if workbook.document_properties.has_core_properties() {
+    if workbook.should_write_core_properties() {
         xml.push_str(&format!(
             r#"<Override PartName="/docProps/core.xml" ContentType="{}"/>"#,
             core_properties_content_type()
         ));
     }
-    if workbook.document_properties.has_extended_properties() {
+    if workbook.should_write_extended_properties() {
         xml.push_str(&format!(
             r#"<Override PartName="/docProps/app.xml" ContentType="{}"/>"#,
             extended_properties_content_type()
         ));
     }
-    for part in &workbook.preserved_package_parts {
-        if !part.content_type.is_empty() {
+    let mut global_chart_number = 0usize;
+    let mut preserved_paths = std::collections::BTreeSet::new();
+    let sheet_parts = workbook.worksheets().iter().flat_map(|sheet| {
+        // A binary picture may share its extension with printer settings.
+        sheet
+            .control_parts
+            .iter()
+            .chain(xlsx_workbook_comments::comment_related_parts(sheet))
+            .chain(sheet.preserved_drawing_parts.iter().filter(|part| {
+                Path::new(&part.path)
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("bin"))
+            }))
+    });
+    for part in workbook.preserved_package_parts.iter().chain(sheet_parts) {
+        if !part.content_type.is_empty() && preserved_paths.insert(part.path.clone()) {
             xml.push_str(&format!(
                 r#"<Override PartName="/{}" ContentType="{}"/>"#,
-                part.path, part.content_type
+                xml_escape(&part.path),
+                xml_escape(&part.content_type),
             ));
         }
     }
-    let mut global_chart_number = 0usize;
     let mut user_shapes_counter = workbook.worksheets().len();
     for i in 0..workbook.worksheets().len() {
         let worksheet = &workbook.worksheets()[i];
-        let part_path = worksheet_part_path(worksheet, i);
+        let part_path = &sheet_paths[i];
         let content_type = if worksheet.is_chartsheet() {
             "application/vnd.openxmlformats-officedocument.spreadsheetml.chartsheet+xml"
         } else {
@@ -452,17 +666,9 @@ pub(crate) fn content_types_xml(workbook: &Workbook) -> String {
             } else {
                 &worksheet.charts
             };
-            for chart in charts {
+            for (chart_index, chart) in charts.iter().enumerate() {
                 global_chart_number += 1;
-                let part_name = if !chart.target_path.is_empty() {
-                    chart.target_path.clone()
-                } else if chart.relationship_type
-                    == "http://schemas.microsoft.com/office/2014/relationships/chartEx"
-                {
-                    chart_ex_part_path(global_chart_number)
-                } else {
-                    chart_part_path(global_chart_number)
-                };
+                let part_name = &chart_paths[i][chart_index];
                 let content_type = if chart.content_type.is_empty() {
                     if chart.relationship_type
                         == "http://schemas.microsoft.com/office/2014/relationships/chartEx"
@@ -483,7 +689,8 @@ pub(crate) fn content_types_xml(workbook: &Workbook) -> String {
                     global_chart_number,
                     &mut user_shapes_counter,
                 ) {
-                    if !related_part.1.is_empty() {
+                    if !related_part.1.is_empty() && preserved_paths.insert(related_part.0.clone())
+                    {
                         xml.push_str(&format!(
                             r#"<Override PartName="/{}" ContentType="{}"/>"#,
                             related_part.0, related_part.1
@@ -505,13 +712,48 @@ pub(crate) fn content_types_xml(workbook: &Workbook) -> String {
         if worksheet_uses_comments(&workbook.worksheets()[i]) {
             xml.push_str(&format!(
                 r#"<Override PartName="/{}" ContentType="{}"/>"#,
-                worksheet_comments_part_path(&workbook.worksheets()[i], i + 1),
+                xml_escape(&comment_paths[i].comments),
                 comment_content_type()
             ));
         }
     }
     xml.push_str("</Types>");
     xml
+}
+
+fn worksheet_relationship_ids(workbook: &Workbook) -> Vec<String> {
+    let mut used: std::collections::BTreeSet<String> = workbook
+        .preserved_workbook_relationships
+        .iter()
+        .map(|rel| rel.id.clone())
+        .chain(workbook.original_shared_strings_relationship_id.clone())
+        .chain(workbook.original_styles_relationship_id.clone())
+        .chain(workbook.original_theme_relationship_id.clone())
+        .chain(
+            workbook
+                .worksheets()
+                .iter()
+                .filter_map(|ws| ws.original_relationship_id.clone()),
+        )
+        .collect();
+    workbook
+        .worksheets()
+        .iter()
+        .enumerate()
+        .map(|(index, worksheet)| {
+            if let Some(id) = &worksheet.original_relationship_id {
+                return id.clone();
+            }
+            let mut number = index + 1;
+            loop {
+                let id = format!("rId{number}");
+                if used.insert(id.clone()) {
+                    return id;
+                }
+                number += 1;
+            }
+        })
+        .collect()
 }
 
 pub(crate) fn workbook_xml(workbook: &Workbook) -> Result<String, CellsError> {
@@ -521,8 +763,14 @@ pub(crate) fn workbook_xml(workbook: &Workbook) -> Result<String, CellsError> {
     if let Some(file_version) = workbook.raw_file_version_xml.as_deref() {
         xml.push_str(file_version);
     }
+    if let Some(file_sharing) = workbook.raw_file_sharing_xml.as_deref() {
+        xml.push_str(file_sharing);
+    }
     if let Some(workbook_pr) = workbook_properties_xml(workbook) {
         xml.push_str(&workbook_pr);
+    }
+    if let Some(base) = &workbook.raw_external_link_base_xml {
+        xml.push_str(base);
     }
     let protection = workbook.protection();
     if protection.get_is_protected() {
@@ -533,6 +781,7 @@ pub(crate) fn workbook_xml(workbook: &Workbook) -> Result<String, CellsError> {
     }
     xml.push_str("<sheets>");
     let preserve_identity = preserve_original_sheet_identity(workbook);
+    let relationship_ids = worksheet_relationship_ids(workbook);
     for (idx, sheet) in workbook.worksheets().iter().enumerate() {
         let state_attr = match sheet.visibility {
             SheetVisibility::Visible => String::new(),
@@ -544,14 +793,7 @@ pub(crate) fn workbook_xml(workbook: &Workbook) -> Result<String, CellsError> {
         } else {
             (idx + 1) as u32
         };
-        let relationship_id = if preserve_identity {
-            sheet
-                .original_relationship_id
-                .clone()
-                .unwrap_or_else(|| format!("rId{}", idx + 1))
-        } else {
-            format!("rId{}", idx + 1)
-        };
+        let relationship_id = &relationship_ids[idx];
         xml.push_str(&format!(
             r#"<sheet name="{}" sheetId="{}"{} r:id="{}"/>"#,
             xml_escape(sheet.name()),
@@ -570,6 +812,27 @@ pub(crate) fn workbook_xml(workbook: &Workbook) -> Result<String, CellsError> {
     if let Some(calc_pr) = calculation_properties_xml(workbook) {
         xml.push_str(&calc_pr);
     }
+    if let Some(views) = &workbook.custom_workbook_views_xml {
+        xml.push_str(views);
+    }
+    if let Some(pivot_caches) = workbook.raw_pivot_caches_xml.as_deref() {
+        xml.push_str(pivot_caches);
+    }
+    if let Some(properties) = &workbook.smart_tag_properties_xml {
+        xml.push_str(properties);
+    }
+    if let Some(size) = &workbook.ole_size_xml {
+        xml.push_str(size);
+    }
+    if let Some(settings) = &workbook.web_publishing_xml {
+        xml.push_str(settings);
+    }
+    if let Some(recovery) = &workbook.file_recovery_xml {
+        xml.push_str(recovery);
+    }
+    if let Some(extensions) = workbook.raw_workbook_extensions_xml.as_deref() {
+        xml.push_str(extensions);
+    }
     xml.push_str("</workbook>");
     Ok(xml)
 }
@@ -587,7 +850,11 @@ pub(crate) fn root_rels_xml(workbook: &Workbook) -> String {
     xml
 }
 
-pub(crate) fn workbook_rels_xml(workbook: &Workbook) -> String {
+pub(crate) fn workbook_rels_xml(
+    workbook: &Workbook,
+    sheet_paths: &[String],
+    write_styles: bool,
+) -> String {
     let mut xml = String::from(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">"#,
@@ -601,15 +868,15 @@ pub(crate) fn workbook_rels_xml(workbook: &Workbook) -> String {
                 .unwrap_or("rIdSharedStrings")
         ),
     );
-    xml.push_str(
-        &format!(
+    if write_styles {
+        xml.push_str(&format!(
             r#"<Relationship Id="{}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>"#,
             workbook
                 .original_styles_relationship_id
                 .as_deref()
                 .unwrap_or("rIdStyles")
-        ),
-    );
+        ));
+    }
     if workbook.raw_theme_xml.is_some() {
         xml.push_str(&format!(
             r#"<Relationship Id="{}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="theme/theme1.xml"/>"#,
@@ -619,47 +886,25 @@ pub(crate) fn workbook_rels_xml(workbook: &Workbook) -> String {
                 .unwrap_or("rIdTheme")
         ));
     }
-    let preserve_identity = preserve_original_sheet_identity(workbook);
+    let relationship_ids = worksheet_relationship_ids(workbook);
     for i in 0..workbook.worksheets().len() {
         let worksheet = &workbook.worksheets()[i];
-        let (relationship_id, relationship_type, target) = if preserve_identity {
-            (
-                worksheet
-                    .original_relationship_id
-                    .clone()
-                    .unwrap_or_else(|| format!("rId{}", i + 1)),
-                worksheet
-                    .original_relationship_type
-                    .clone()
-                    .unwrap_or_else(|| {
-                        if worksheet.is_chartsheet() {
-                            "http://schemas.openxmlformats.org/officeDocument/2006/relationships/chartsheet".to_string()
-                        } else {
-                            "http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet".to_string()
-                        }
-                    }),
-                worksheet_part_path(worksheet, i)
-                    .trim_start_matches("xl/")
-                    .to_string(),
-            )
-        } else if worksheet.is_chartsheet() {
-            (
-                format!("rId{}", i + 1),
+        let relationship_id = &relationship_ids[i];
+        let relationship_type = worksheet.original_relationship_type.as_deref().unwrap_or(
+            if worksheet.is_chartsheet() {
                 "http://schemas.openxmlformats.org/officeDocument/2006/relationships/chartsheet"
-                    .to_string(),
-                format!("chartsheets/sheet{}.xml", i + 1),
-            )
-        } else {
-            (
-                format!("rId{}", i + 1),
+            } else {
                 "http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet"
-                    .to_string(),
-                format!("worksheets/sheet{}.xml", i + 1),
-            )
-        };
+            },
+        );
         xml.push_str(&format!(
             r#"<Relationship Id="{}" Type="{}" Target="{}"/>"#,
-            relationship_id, relationship_type, target
+            relationship_id,
+            relationship_type,
+            xml_escape(&relationship_target_from(
+                "xl/workbook.xml",
+                &sheet_paths[i]
+            ))
         ));
     }
     for relationship in &workbook.preserved_workbook_relationships {
@@ -720,13 +965,51 @@ pub(crate) fn shared_strings_xml(values: &[String]) -> String {
     xml
 }
 
-pub(crate) fn parse_shared_strings(xml: &str) -> Result<Vec<String>, CellsError> {
+pub(crate) fn parse_shared_strings(xml: &str) -> Result<Vec<(String, Option<String>)>, CellsError> {
     let doc = roxmltree::Document::parse(xml).map_err(|_| CellsError::Unsupported("xlsx load"))?;
     let mut out = Vec::new();
     for si in doc.descendants().filter(|n| n.has_tag_name("si")) {
-        out.push(extract_visible_text(si));
+        out.push((extract_visible_text(si), rich_inline_string_xml(si)));
     }
     Ok(out)
+}
+
+pub(crate) fn rich_inline_string_xml(node: roxmltree::Node<'_, '_>) -> Option<String> {
+    if !node.children().any(|child| {
+        child.has_tag_name("r") || child.has_tag_name("rPh") || child.has_tag_name("phoneticPr")
+    }) {
+        return None;
+    }
+    // Shared and inline strings use the same children. Keep namespace bindings
+    // when moving the original runs into the regenerated worksheet.
+    let mut xml = String::from("<is");
+    for namespace in node.namespaces() {
+        match namespace.name() {
+            Some(prefix) => xml.push_str(&format!(
+                r#" xmlns:{prefix}="{}""#,
+                xml_escape(namespace.uri())
+            )),
+            None => xml.push_str(&format!(r#" xmlns="{}""#, xml_escape(namespace.uri()))),
+        }
+    }
+    xml.push('>');
+    for child in node.children().filter(roxmltree::Node::is_element) {
+        // Excel can refuse to open a sheet containing repeated empty phonetic
+        // guides over a zero-length span. Keep the text and all real guides.
+        if child.has_tag_name("rPh")
+            && child
+                .attribute("sb")
+                .is_some_and(|start| Some(start) == child.attribute("eb"))
+            && !child
+                .children()
+                .any(|n| n.has_tag_name("t") && n.text().is_some())
+        {
+            continue;
+        }
+        xml.push_str(&node.document().input_text()[child.range()]);
+    }
+    xml.push_str("</is>");
+    Some(xml)
 }
 
 pub(crate) fn extract_inline_string(cell_node: roxmltree::Node<'_, '_>) -> String {
@@ -939,6 +1222,15 @@ fn iso_password_bytes(password: &str) -> Vec<u8> {
     utf16.into_iter().flat_map(u16::to_le_bytes).collect()
 }
 
+// Some producers write integral window coordinates in scientific notation.
+fn window_integer<T: TryFrom<i64>>(text: &str) -> Option<T> {
+    let value = text.parse::<f64>().ok()?;
+    if value.fract() != 0.0 {
+        return None;
+    }
+    T::try_from(value as i64).ok()
+}
+
 fn attr_bool(node: roxmltree::Node<'_, '_>, name: &str) -> bool {
     node.attribute(name)
         .map(parse_bool_attr_value)
@@ -954,6 +1246,9 @@ fn workbook_properties_xml(workbook: &Workbook) -> Option<String> {
     let mut attrs = String::new();
     if workbook.date_system() == DateSystem::Mac1904 {
         attrs.push_str(r#" date1904="1""#);
+    }
+    if let Some(value) = properties.date_compatibility {
+        attrs.push_str(&format!(r#" dateCompatibility="{}""#, u8::from(value)));
     }
     if !properties.get_code_name().is_empty() {
         attrs.push_str(&format!(
@@ -973,14 +1268,17 @@ fn workbook_properties_xml(workbook: &Workbook) -> Option<String> {
     if properties.get_show_border_unselected_tables() {
         attrs.push_str(r#" showBorderUnselectedTables="1""#);
     }
-    if properties.get_show_ink_annotation() {
-        attrs.push_str(r#" showInkAnnotation="1""#);
+    if let Some(value) = properties.show_ink_annotation {
+        attrs.push_str(&format!(r#" showInkAnnotation="{}""#, u8::from(value)));
     }
     if properties.get_backup_file() {
         attrs.push_str(r#" backupFile="1""#);
     }
-    if properties.get_save_external_link_values() {
-        attrs.push_str(r#" saveExternalLinkValues="1""#);
+    if let Some(value) = properties.save_external_link_values {
+        attrs.push_str(&format!(r#" saveExternalLinkValues="{}""#, u8::from(value)));
+    }
+    if let Some(value) = properties.refresh_all_connections {
+        attrs.push_str(&format!(r#" refreshAllConnections="{}""#, u8::from(value)));
     }
     if properties.get_update_links() != "userSet" || !properties.update_links.is_empty() {
         attrs.push_str(&format!(
@@ -993,6 +1291,9 @@ fn workbook_properties_xml(workbook: &Workbook) -> Option<String> {
     }
     if let Some(value) = properties.get_default_theme_version() {
         attrs.push_str(&format!(r#" defaultThemeVersion="{value}""#));
+    }
+    if let Some(value) = properties.auto_compress_pictures {
+        attrs.push_str(&format!(r#" autoCompressPictures="{}""#, u8::from(value)));
     }
     if attrs.is_empty() {
         None
@@ -1046,7 +1347,10 @@ fn workbook_views_xml(workbook: &Workbook) -> Option<String> {
     if view.auto_filter_date_grouping == Some(false) {
         attrs.push_str(r#" autoFilterDateGrouping="0""#);
     }
-    Some(format!(r#"<bookViews><workbookView{attrs}/></bookViews>"#))
+    Some(format!(
+        "<bookViews><workbookView{attrs}/>{}</bookViews>",
+        view.additional_views_xml
+    ))
 }
 
 fn calculation_properties_xml(workbook: &Workbook) -> Option<String> {

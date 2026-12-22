@@ -50,7 +50,11 @@ impl DateSerialConverter {
             serial
         };
         let micros = normalize_near_second_boundary((adjusted * 86_400_000_000.0).round() as i64);
-        let dt = Self::excel_epoch_for(date_system) + Duration::microseconds(micros);
+        let dt = Self::excel_epoch_for(date_system)
+            .checked_add_signed(Duration::microseconds(micros))
+            .ok_or_else(|| {
+                CellsError::InvalidInput(format!("Date serial out of range: {serial}"))
+            })?;
         Ok(DateTime::<Utc>::from_naive_utc_and_offset(dt, Utc))
     }
 }

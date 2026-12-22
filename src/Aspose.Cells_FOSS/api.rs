@@ -10,9 +10,9 @@ use std::io::Seek;
 use std::io::Write;
 use std::path::Path;
 use std::rc::Rc;
+use zip::ZipWriter;
 use zip::read::ZipArchive;
 use zip::write::FileOptions;
-use zip::ZipWriter;
 
 #[path = "WorkbookSettings.rs"]
 mod workbook_settings;
@@ -131,41 +131,42 @@ pub(crate) use auto_filter_live::{
 #[path = "HyperlinkLive.rs"]
 mod hyperlink_live;
 pub(crate) use hyperlink_live::{
-    assign_hyperlink_address, hyperlink_address, hyperlink_area, hyperlinks_overlap,
-    normalize_hyperlink_text, HyperlinkData,
+    HyperlinkData, assign_hyperlink_address, hyperlink_address, hyperlink_area, hyperlinks_overlap,
+    normalize_hyperlink_text,
 };
 
 #[path = "CommentLive.rs"]
 mod comment_live;
-pub(crate) use comment_live::{comment_cell_name, CommentData};
+pub(crate) use comment_live::{CommentData, comment_cell_name};
 
 #[path = "PictureLive.rs"]
 mod picture_live;
-pub(crate) use picture_live::{detect_picture_extension, picture_content_type, PictureData};
+pub(crate) use picture_live::{PictureData, detect_picture_extension, picture_content_type};
 
 #[path = "ShapeLive.rs"]
 mod shape_live;
-pub(crate) use shape_live::{auto_shape_type_to_geometry, geometry_to_auto_shape_type, ShapeData};
+pub(crate) use shape_live::{ShapeData, auto_shape_type_to_geometry, geometry_to_auto_shape_type};
 
 #[path = "ChartLive.rs"]
 mod chart_live;
 pub(crate) use chart_live::{
-    build_chart_package, detect_chart_type, extract_chart_data_range, update_chart_title_xml,
-    ChartData, ChartRelatedPart,
+    ChartData, ChartRelatedPart, build_chart_package, detect_chart_type, extract_chart_data_range,
+    update_chart_title_xml,
 };
 
 #[path = "ListObjectLive.rs"]
 mod list_object_live;
 pub(crate) use list_object_live::{
-    default_list_columns, list_object_ref, table_style_type_from_name, table_style_type_to_name,
-    totals_calculation_from_string, totals_calculation_to_string, ListColumnData, ListObjectData,
+    ListColumnData, ListObjectData, default_list_columns, list_object_ref,
+    table_style_type_from_name, table_style_type_to_name, totals_calculation_from_string,
+    totals_calculation_to_string,
 };
 
 #[path = "SparklineLive.rs"]
 mod sparkline_live;
 pub(crate) use sparkline_live::{
-    normalize_sparkline_data_range, normalize_sparkline_location_range, sparkline_type_from_xml,
-    sparkline_type_to_xml, SparklineGroupData,
+    SparklineGroupData, normalize_sparkline_data_range, normalize_sparkline_location_range,
+    sparkline_type_from_xml, sparkline_type_to_xml,
 };
 
 #[path = "FilterOperatorType.rs"]
@@ -231,6 +232,10 @@ pub use hyperlink_collection::HyperlinkCollection;
 #[path = "Comment.rs"]
 mod comment;
 pub use comment::Comment;
+
+#[path = "CommentShape.rs"]
+mod comment_shape;
+pub use comment_shape::CommentShape;
 
 #[path = "CommentCollection.rs"]
 mod comment_collection;
@@ -433,7 +438,7 @@ pub use style::{CellStyle, Fill, Style};
 #[path = "CellArea.rs"]
 mod cell_area;
 pub(crate) use cell_area::ranges_overlap;
-pub use cell_area::{parse_a1_range, CellArea};
+pub use cell_area::{CellArea, parse_a1_range};
 
 #[path = "Core/PageMarginsModel.rs"]
 mod core_page_margins_model;
@@ -449,7 +454,7 @@ pub(crate) use core_print_options_model::PrintOptionsModel;
 
 #[path = "Core/PageSetupModel.rs"]
 mod core_page_setup_model;
-pub(crate) use core_page_setup_model::PageSetupModel;
+pub(crate) use core_page_setup_model::{PageBreakModel, PageSetupModel};
 
 #[path = "Core/ValidationModel.rs"]
 mod core_validation_model;
@@ -540,22 +545,23 @@ pub use column_collection::{ColumnCollection, ColumnCollectionMut, Columns, Colu
 #[path = "XlsxWorkbookSerializerCommon.rs"]
 mod xlsx_workbook_serializer_common;
 pub(crate) use xlsx_workbook_serializer_common::{
-    apply_workbook_metadata_from_workbook_xml, collect_shared_strings, content_types_xml,
-    extract_inline_string, parse_content_type_overrides, parse_relationship_records,
-    parse_shared_strings, parse_workbook_date_system, parse_workbook_protection,
-    parse_workbook_relationships, parse_workbook_sheets, read_zip_entry_to_bytes,
-    read_zip_entry_to_string, renumber_chart_companion_target, resolve_chart_companion_path,
-    resolved_chart_related_part_path, root_rels_xml, shared_string_index_map, shared_strings_xml,
-    workbook_rels_xml, workbook_xml, worksheet_part_path, write_zip_entry, RelationshipRecord,
+    RelationshipRecord, apply_workbook_metadata_from_workbook_xml, collect_shared_strings,
+    content_types_xml, extract_inline_string, parse_content_type_overrides,
+    parse_relationship_records, parse_shared_strings, parse_workbook_date_system,
+    parse_workbook_protection, parse_workbook_relationships, parse_workbook_sheets,
+    read_zip_entry_to_bytes, read_zip_entry_to_string, renumber_chart_companion_target,
+    resolve_chart_companion_path, resolved_chart_related_part_path, rich_inline_string_xml,
+    root_rels_xml, shared_string_index_map, shared_strings_xml, workbook_rels_xml, workbook_xml,
+    worksheet_part_paths, write_zip_entry,
 };
 
 #[path = "XlsxWorkbookStyles.rs"]
 mod xlsx_workbook_styles;
 pub(crate) use xlsx_workbook_styles::{
-    collect_custom_styles, collect_differential_styles, custom_style_index_map,
+    ParsedStyleInfo, collect_custom_styles, collect_differential_styles, custom_style_index_map,
     differential_style_index_map, parse_differential_style_infos, parse_style_infos,
     required_differential_style_count_for_auto_filters, style_from_parsed_info, styles_xml,
-    workbook_default_style, ParsedStyleInfo,
+    workbook_default_style,
 };
 
 #[path = "XlsxWorkbookWorksheetWriter.rs"]
@@ -598,20 +604,20 @@ pub(crate) use xlsx_workbook_hyperlinks::{
 #[path = "XlsxWorkbookComments.rs"]
 mod xlsx_workbook_comments;
 pub(crate) use xlsx_workbook_comments::{
-    comment_content_type, comment_relationship_entries, comments_relationship_type,
-    load_comments_for_worksheet, relationship_target_by_type, vml_drawing_relationship_type,
-    worksheet_comments_part_path, worksheet_comments_xml, worksheet_legacy_drawing_xml,
-    worksheet_uses_comments, worksheet_vml_drawing_part_path, worksheet_vml_drawing_xml,
+    CommentPartPaths, comment_content_type, comment_part_paths, comment_relationship_entries,
+    comments_relationship_type, load_comments_for_worksheet, relationship_target_by_type,
+    vml_drawing_relationship_type, worksheet_comments_xml, worksheet_legacy_drawing_xml,
+    worksheet_uses_comments, worksheet_vml_drawing_xml,
 };
 
 #[path = "XlsxWorkbookPictures.rs"]
 mod xlsx_workbook_pictures;
 pub(crate) use xlsx_workbook_pictures::{
-    chart_content_type, chart_ex_content_type, chart_ex_part_path, chart_part_path,
-    chart_relationships_path, drawing_content_type, load_pictures_for_worksheet, media_part_path,
-    picture_relationship_entries, relationship_target_from, worksheet_drawing_part_path,
-    worksheet_drawing_part_xml, worksheet_drawing_relationships_xml, worksheet_drawing_xml,
-    worksheet_uses_pictures, LoadedChartPackage,
+    LoadedChartPackage, chart_content_type, chart_ex_content_type, chart_ex_part_path,
+    chart_part_path, chart_part_paths, chart_relationships_path, drawing_content_type,
+    load_pictures_for_worksheet, media_part_path, picture_relationship_entries,
+    relationship_target_from, worksheet_drawing_part_path, worksheet_drawing_part_xml,
+    worksheet_drawing_relationships_xml, worksheet_drawing_xml, worksheet_uses_pictures,
 };
 
 #[path = "XlsxWorkbookTables.rs"]
@@ -780,11 +786,18 @@ pub enum CellValue {
     Empty,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PreservedPartData {
+    Bytes(Vec<u8>),
+    // A standalone ZIP entry, independent of the input file's lifetime.
+    Archived(Vec<u8>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PreservedPackagePart {
     pub path: String,
     pub content_type: String,
-    pub raw_data: Vec<u8>,
+    pub data: PreservedPartData,
 }
 
 impl CellValue {

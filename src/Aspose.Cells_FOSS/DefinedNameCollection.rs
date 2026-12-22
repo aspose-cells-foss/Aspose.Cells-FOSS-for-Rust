@@ -37,6 +37,7 @@ impl<'a> DefinedNameCollection<'a> {
         self.workbook.defined_names.push(DefinedNameData {
             name: normalized_name,
             formula: normalized_formula,
+            preserved_formula: None,
             local_sheet_index,
             hidden: false,
             comment: String::new(),

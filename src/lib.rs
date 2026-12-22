@@ -45,7 +45,7 @@ pub use api::{
     Borders, CalculationProperties, Cell, CellArea, CellMut, CellObjectValue, CellStyle, CellValue,
     CellValueType, Cells, CellsError, CellsException, CellsMut, Chart, ChartCollection, ChartType,
     Color, Column, ColumnCollection, ColumnCollectionMut, ColumnMut, ColumnProperties, Columns,
-    ColumnsMut, Comment, CommentCollection, ConditionalFormattingCollection,
+    ColumnsMut, Comment, CommentCollection, CommentShape, ConditionalFormattingCollection,
     CoreDocumentProperties, DateSystem, DefinedName, DefinedNameCollection, DiagnosticSeverity,
     DocumentProperties, ExtendedDocumentProperties, Fill, FillPattern, FilterColumn,
     FilterColumnCollection, FilterOperatorType, FilterValueCollection, Font, FontUnderlineType,

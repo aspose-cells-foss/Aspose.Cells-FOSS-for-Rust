@@ -29,8 +29,8 @@ cargo doc --no-deps            # build rustdoc locally
 ```
 
 CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs fmt, check, clippy, test,
-sample smoke tests, and bench on Linux x64, Windows x64, macOS ARM (`macos-14`), and
-macOS x64 (`macos-13`). Run `cargo fmt --all` before finishing any change; the fmt gate is
+sample smoke tests, and bench on Linux x64, Windows x64, macOS ARM (`macos-15`), and
+macOS x64 (`macos-15-intel`). Run `cargo fmt --all` before finishing any change; the fmt gate is
 enforced.
 
 API docs are published by GitHub Pages through
@@ -164,7 +164,7 @@ Pinned deliberately; check before bumping:
 | `sha2`, `base64`, `getrandom` | 0.10 / 0.22 / 0.3 | workbook protection hashing; `getrandom::fill` is the 0.3 API |
 | `serde_json` | 1 | value formatting helpers |
 
-There is no `rust-toolchain.toml`; CI uses stable. Edition 2021.
+There is no `rust-toolchain.toml`; CI uses stable. Edition 2024; minimum Rust version 1.88.
 
 ## Gotchas
 

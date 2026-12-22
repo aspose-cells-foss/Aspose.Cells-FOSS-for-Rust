@@ -10,6 +10,10 @@ pub(crate) struct PictureData {
 }
 
 pub(crate) fn detect_picture_extension(data: &[u8]) -> String {
+    // EMR_HEADER has record type 1 and the ENHMETA_SIGNATURE at byte 40.
+    if data.len() >= 44 && data[..4] == [1, 0, 0, 0] && &data[40..44] == b" EMF" {
+        return "emf".to_string();
+    }
     if data.len() >= 4 {
         if data[0] == 0x89 && data[1] == 0x50 && data[2] == 0x4E && data[3] == 0x47 {
             return "png".to_string();
@@ -33,6 +37,8 @@ pub(crate) fn picture_content_type(extension: &str) -> &'static str {
         "jpg" | "jpeg" => "image/jpeg",
         "gif" => "image/gif",
         "bmp" => "image/bmp",
+        "emf" => "image/x-emf",
+        "wmf" => "image/x-wmf",
         _ => "application/octet-stream",
     }
 }

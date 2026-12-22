@@ -13,12 +13,17 @@ pub(crate) fn worksheet_uses_sparklines(worksheet: &Worksheet) -> bool {
 }
 
 pub(crate) fn worksheet_sparklines_xml(worksheet: &Worksheet) -> Option<String> {
+    if let Some((groups, original)) = &worksheet.original_sparklines {
+        if groups == &worksheet.sparkline_groups {
+            return Some(original.clone());
+        }
+    }
     if !worksheet_uses_sparklines(worksheet) {
         return None;
     }
 
     let mut xml = String::from(
-        r#"<extLst><ext uri="{05C60535-1F16-4fd2-B633-F4F36F0B64E0}" xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main"><x14:sparklineGroups xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main">"#,
+        r#"<ext uri="{05C60535-1F16-4fd2-B633-F4F36F0B64E0}" xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main"><x14:sparklineGroups xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main">"#,
     );
     for group in &worksheet.sparkline_groups {
         xml.push_str(r#"<x14:sparklineGroup"#);
@@ -53,7 +58,7 @@ pub(crate) fn worksheet_sparklines_xml(worksheet: &Worksheet) -> Option<String> 
         }
         xml.push_str("</x14:sparklines></x14:sparklineGroup>");
     }
-    xml.push_str("</x14:sparklineGroups></ext></extLst>");
+    xml.push_str("</x14:sparklineGroups></ext>");
     Some(xml)
 }
 
@@ -62,6 +67,7 @@ pub(crate) fn apply_sparklines_from_xml(
     doc: &roxmltree::Document<'_>,
 ) -> Result<(), CellsError> {
     worksheet.sparkline_groups.clear();
+    worksheet.original_sparklines = None;
     for group in doc
         .descendants()
         .filter(|node| node.tag_name().name() == "sparklineGroup")
@@ -114,6 +120,18 @@ pub(crate) fn apply_sparklines_from_xml(
                 });
             }
         }
+    }
+    // The editable model only covers type and ranges. Preserve the original
+    // colors, axes and even empty sparklines when the groups are unchanged.
+    if let Some(ext) = doc
+        .root_element()
+        .children()
+        .filter(|n| n.has_tag_name("extLst"))
+        .flat_map(|n| n.children())
+        .find(|n| n.has_tag_name("ext") && n.children().any(|c| c.has_tag_name("sparklineGroups")))
+    {
+        let xml = xlsx_workbook_serializer::namespaced_xml_fragment(doc.input_text(), ext)?;
+        worksheet.original_sparklines = Some((worksheet.sparkline_groups.clone(), xml));
     }
     Ok(())
 }

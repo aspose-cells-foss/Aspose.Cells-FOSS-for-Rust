@@ -1,23 +1,265 @@
 use super::*;
 
+fn parse_merged_ranges(doc: &roxmltree::Document<'_>) -> Result<Vec<CellRange>, CellsError> {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let mut ranges = Vec::new();
+    for reference in doc
+        .descendants()
+        .filter(|n| n.has_tag_name("mergeCell"))
+        .filter_map(|n| n.attribute("ref"))
+    {
+        let range = if reference.contains(':') {
+            parse_a1_range(reference)?
+        } else {
+            // Some exporters use a single A1 address for a one-cell merge.
+            let start = parse_cell_ref_a1(reference)?;
+            CellRange { start, end: start }
+        };
+        ranges.push(range);
+    }
+
+    // Check overlaps in row order without changing the serialized order.
+    // Active column intervals are disjoint, so only the last interval starting
+    // at or before the candidate's right edge can overlap it.
+    let mut sorted: Vec<_> = ranges.iter().collect();
+    sorted.sort_unstable_by_key(|range| range.start.row);
+    let mut columns = BTreeMap::new();
+    let mut endings = BTreeSet::new();
+    for range in sorted {
+        while let Some(&(row, col)) = endings.first() {
+            if row >= range.start.row {
+                break;
+            }
+            endings.pop_first();
+            columns.remove(&col);
+        }
+        if columns
+            .range(..=range.end.column)
+            .next_back()
+            .is_some_and(|(_, &end)| end >= range.start.column)
+        {
+            return Err(CellsError::OverlappingMergedRange);
+        }
+        columns.insert(range.start.column, range.end.column);
+        endings.insert((range.end.row, range.start.column));
+    }
+    Ok(ranges)
+}
+
+fn parse_xlsx_date(raw: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+    // Only explicit date cells may use the compact ISO form. Ordinary
+    // eight-digit numbers and text must retain their original types.
+    let value = raw.trim();
+    if value.len() == 8 && value.bytes().all(|ch| ch.is_ascii_digit()) {
+        let date = chrono::NaiveDate::parse_from_str(value, "%Y%m%d").ok()?;
+        return Some(date.and_hms_opt(0, 0, 0)?.and_utc());
+    }
+    cell::parse_converted_datetime(value)
+}
+
+fn load_row_properties(
+    ws: &mut Worksheet,
+    row_node: roxmltree::Node<'_, '_>,
+    row_index: u32,
+    style_infos: &[ParsedStyleInfo],
+) {
+    let mut layout = String::new();
+    for name in ["thickTop", "thickBot", "outlineLevel", "collapsed"] {
+        if let Some(value) = row_node.attribute(name) {
+            layout.push_str(&format!(r#" {name}="{}""#, xml_escape(value)));
+        }
+    }
+    if let Some(value) = row_node.attribute((worksheet::ROW_DESCENT_NS, "dyDescent")) {
+        layout.push_str(&format!(r#" x14ac:dyDescent="{}""#, xml_escape(value)));
+    }
+    // Explicit empty rows can define the bounds of Excel's UsedRange.
+    // Keep the row itself without copying a stale spans cache.
+    if !layout.is_empty() || !row_node.children().any(|n| n.has_tag_name("c")) {
+        ws.row_layout_attributes.insert(row_index, layout);
+    }
+    if let Some(index) = row_node
+        .attribute("s")
+        .and_then(|value| value.parse::<usize>().ok())
+        .filter(|index| style_infos.get(*index).is_some())
+    {
+        ws.original_row_styles.insert(
+            row_index,
+            (
+                index,
+                parse_bool_attr(row_node.attribute("customFormat"), false),
+            ),
+        );
+    }
+    let height = row_node.attribute("ht").and_then(|v| v.parse::<f64>().ok());
+    // Excel can cache ht for an automatic row or mark a row as
+    // customHeight while using the sheet's default height.
+    let custom = parse_bool_attr(row_node.attribute("customHeight"), false);
+    if custom != height.is_some() {
+        ws.custom_height_overrides.insert(row_index, custom);
+    }
+    let hidden = row_node
+        .attribute("hidden")
+        .map(|v| matches!(v, "1" | "true" | "TRUE"))
+        .unwrap_or(false);
+    if height.is_some() || hidden {
+        ws.row_properties
+            .insert(row_index, RowProperties { height, hidden });
+    }
+}
+
 pub(crate) fn load_worksheet_xml(
     name: &str,
     xml: &str,
-    shared_strings: &[String],
+    shared_strings: &[(String, Option<String>)],
     style_infos: &[ParsedStyleInfo],
     differential_styles: &[CellStyle],
     date_system: DateSystem,
+    strict: bool,
 ) -> Result<Worksheet, CellsError> {
     let doc = roxmltree::Document::parse(xml).map_err(|_| CellsError::Unsupported("xlsx load"))?;
     let mut ws = Worksheet::new_named(name, Rc::new(RefCell::new(CellStyle::default())));
 
-    if let Some(sheet_pr) = doc.descendants().find(|n| n.has_tag_name("sheetPr")) {
+    if let Some(format) = doc
+        .root_element()
+        .children()
+        .find(|node| node.has_tag_name("sheetFormatPr"))
+    {
+        // Preserve defaults and extension attributes with their namespace bindings;
+        // the containing worksheet is regenerated when saving.
+        let mut fragment = String::from("<sheetFormatPr");
+        for namespace in format.namespaces() {
+            if let Some(prefix) = namespace.name() {
+                fragment.push_str(&format!(
+                    r#" xmlns:{prefix}="{}""#,
+                    xml_escape(namespace.uri())
+                ));
+            }
+        }
+        for attribute in format.attributes() {
+            fragment.push(' ');
+            if let Some(prefix) = attribute
+                .namespace()
+                .and_then(|namespace| format.lookup_prefix(namespace))
+            {
+                fragment.push_str(prefix);
+                fragment.push(':');
+            }
+            fragment.push_str(attribute.name());
+            fragment.push_str(&format!(r#"="{}""#, xml_escape(attribute.value())));
+        }
+        fragment.push_str("/>");
+        ws.raw_sheet_format_xml = Some(fragment);
+    }
+
+    if let Some(sheet_pr) = doc
+        .root_element()
+        .children()
+        .find(|n| n.has_tag_name("sheetPr"))
+    {
+        for name in [
+            "codeName",
+            "enableFormatConditionsCalculation",
+            "filterMode",
+            "transitionEntry",
+            "transitionEvaluation",
+        ] {
+            if let Some(value) = sheet_pr.attribute(name) {
+                ws.sheet_property_attributes
+                    .push_str(&format!(r#" {name}="{}""#, xml_escape(value)));
+            }
+        }
+        if let Some(outline) = sheet_pr.children().find(|n| n.has_tag_name("outlinePr")) {
+            let mut xml = String::from("<outlinePr");
+            for name in [
+                "applyStyles",
+                "summaryBelow",
+                "summaryRight",
+                "showOutlineSymbols",
+            ] {
+                if let Some(value) = outline.attribute(name) {
+                    xml.push_str(&format!(r#" {name}="{}""#, xml_escape(value)));
+                }
+            }
+            xml.push_str("/>");
+            ws.original_outline_properties_xml = Some(xml);
+        }
         if let Some(tab_color) = sheet_pr.children().find(|n| n.has_tag_name("tabColor")) {
             ws.tab_color = tab_color.attribute("rgb").and_then(parse_argb_color);
+            // Theme/indexed colors and tint must survive without being flattened to RGB.
+            let mut xml = String::from("<tabColor");
+            for name in ["auto", "indexed", "rgb", "theme", "tint"] {
+                if let Some(value) = tab_color.attribute(name) {
+                    xml.push_str(&format!(r#" {name}="{}""#, xml_escape(value)));
+                }
+            }
+            xml.push_str("/>");
+            ws.original_tab_color_xml = Some(xml);
         }
     }
 
-    if let Some(sheet_view) = doc.descendants().find(|n| n.has_tag_name("sheetView")) {
+    let mut views = doc
+        .root_element()
+        .children()
+        .filter(|node| node.has_tag_name("sheetViews"))
+        .flat_map(|node| node.children())
+        .filter(|node| node.has_tag_name("sheetView"));
+    let sheet_view = views.next();
+    if let Some(sheet_view) = sheet_view {
+        ws.original_sheet_view_present = true;
+        ws.workbook_view_id = sheet_view
+            .attribute("workbookViewId")
+            .and_then(|id| id.parse().ok())
+            .unwrap_or(0);
+        for view in views {
+            ws.additional_sheet_views_xml.push_str(
+                &xlsx_workbook_serializer::namespaced_xml_fragment(xml, view)?,
+            );
+        }
+        for name in [
+            "topLeftCell",
+            "tabSelected",
+            "showOutlineSymbols",
+            "zoomScaleNormal",
+            "zoomScaleSheetLayoutView",
+            "zoomScalePageLayoutView",
+            "showFormulas",
+            "defaultGridColor",
+            "colorId",
+            "windowProtection",
+            "showWhiteSpace",
+            "showRuler",
+        ] {
+            if let Some(value) = sheet_view.attribute(name) {
+                ws.sheet_view_position_attributes
+                    .push_str(&format!(r#" {name}="{}""#, xml_escape(value)));
+            }
+        }
+        for selection in sheet_view
+            .children()
+            .filter(|node| node.has_tag_name("selection"))
+        {
+            ws.sheet_view_selections_xml.push_str("<selection");
+            for name in ["pane", "activeCell", "activeCellId", "sqref"] {
+                if let Some(value) = selection.attribute(name) {
+                    ws.sheet_view_selections_xml
+                        .push_str(&format!(r#" {name}="{}""#, xml_escape(value)));
+                }
+            }
+            ws.sheet_view_selections_xml.push_str("/>");
+        }
+        for pivot in sheet_view
+            .children()
+            .filter(|n| n.has_tag_name("pivotSelection"))
+        {
+            ws.sheet_view_selections_xml.push_str(
+                &xlsx_workbook_serializer::namespaced_xml_fragment(xml, pivot)?,
+            );
+        }
+        ws.sheet_view_mode = sheet_view
+            .attribute("view")
+            .filter(|mode| matches!(*mode, "normal" | "pageBreakPreview" | "pageLayout"))
+            .map(str::to_string);
         ws.show_grid_lines = parse_bool_attr(sheet_view.attribute("showGridLines"), true);
         ws.show_row_column_headers =
             parse_bool_attr(sheet_view.attribute("showRowColHeaders"), true);
@@ -30,7 +272,19 @@ pub(crate) fn load_worksheet_xml(
             .unwrap_or(100);
     }
 
-    if let Some(pane_node) = doc.descendants().find(|n| n.has_tag_name("pane")) {
+    if let Some(pane_node) =
+        sheet_view.and_then(|view| view.children().find(|n| n.has_tag_name("pane")))
+    {
+        // The scroll origin is independent of the frozen row/column counts.
+        // Retain the imported pane until the caller changes the freeze settings.
+        let mut pane_xml = String::from("<pane");
+        for name in ["xSplit", "ySplit", "topLeftCell", "activePane", "state"] {
+            if let Some(value) = pane_node.attribute(name) {
+                pane_xml.push_str(&format!(r#" {name}="{}""#, xml_escape(value)));
+            }
+        }
+        pane_xml.push_str("/>");
+        ws.original_pane_xml = Some(pane_xml);
         let x_split = pane_node
             .attribute("xSplit")
             .and_then(|v| v.parse::<u32>().ok())
@@ -51,7 +305,7 @@ pub(crate) fn load_worksheet_xml(
         .descendants()
         .find(|n| n.has_tag_name("sheetProtection"))
     {
-        ws.protection = Some(WorksheetProtection {
+        let protection = WorksheetProtection {
             sheet: parse_bool_attr(protection_node.attribute("sheet"), true),
             objects: parse_bool_attr(protection_node.attribute("objects"), false),
             scenarios: parse_bool_attr(protection_node.attribute("scenarios"), false),
@@ -77,32 +331,38 @@ pub(crate) fn load_worksheet_xml(
                 protection_node.attribute("selectUnlockedCells"),
                 false,
             ),
-        });
+        };
+        ws.protection = Some(protection);
+        // Preserve password hashes and explicit false flags that the public
+        // boolean model cannot distinguish from absent attributes.
+        ws.original_sheet_protection = Some((
+            protection,
+            xlsx_workbook_serializer::namespaced_xml_fragment(xml, protection_node)?,
+        ));
     }
 
     apply_page_setup_from_xml(&mut ws, &doc);
     apply_auto_filter_from_xml(&mut ws, &doc)?;
+    // A worksheet sort is independent of any sort nested inside autoFilter.
+    for node in doc.root_element().children().filter(|n| n.is_element()) {
+        let target = match node.tag_name().name() {
+            "sortState" => &mut ws.sheet_sort_state_xml,
+            "sheetCalcPr" => &mut ws.sheet_calc_properties_xml,
+            "protectedRanges" => &mut ws.protected_ranges_xml,
+            "scenarios" => &mut ws.scenarios_xml,
+            "phoneticPr" => &mut ws.phonetic_properties_xml,
+            "cellWatches" => &mut ws.cell_watches_xml,
+            "ignoredErrors" => &mut ws.ignored_errors_xml,
+            "webPublishItems" => &mut ws.web_publish_items_xml,
+            _ => continue,
+        };
+        *target = Some(xlsx_workbook_serializer::namespaced_xml_fragment(
+            xml, node,
+        )?);
+    }
     apply_sparklines_from_xml(&mut ws, &doc)?;
     apply_conditional_formattings_from_xml(&mut ws, &doc, differential_styles)?;
     apply_validations_from_xml(&mut ws, &doc)?;
-
-    for row_node in doc.descendants().filter(|n| n.has_tag_name("row")) {
-        if let Some(row_index) = row_node
-            .attribute("r")
-            .and_then(|v| v.parse::<u32>().ok())
-            .and_then(|v| v.checked_sub(1))
-        {
-            let height = row_node.attribute("ht").and_then(|v| v.parse::<f64>().ok());
-            let hidden = row_node
-                .attribute("hidden")
-                .map(|v| matches!(v, "1" | "true" | "TRUE"))
-                .unwrap_or(false);
-            if height.is_some() || hidden {
-                ws.row_properties
-                    .insert(row_index, RowProperties { height, hidden });
-            }
-        }
-    }
 
     // Build the shared-formula master table: si -> (formula text, anchor row, anchor col).
     // A shared-formula dependent cell serializes as an empty `<f t="shared" si="N"/>`;
@@ -133,11 +393,59 @@ pub(crate) fn load_worksheet_xml(
         }
     }
 
-    for c in doc.descendants().filter(|n| n.has_tag_name("c")) {
-        let addr = c
-            .attribute("r")
+    // Row and cell references are optional. Explicit addresses reset the cursor
+    // so gaps before a run of unnumbered cells are preserved.
+    let mut row_number = 0u32;
+    let mut next_col = 0;
+    // Drawing anchors can also contain <xdr:row>. They are not worksheet rows.
+    let sheet_data = doc
+        .root_element()
+        .children()
+        .filter(|n| n.has_tag_name("sheetData"));
+    for c in sheet_data
+        .flat_map(|data| data.descendants())
+        .filter(|n| n.has_tag_name("row") || n.has_tag_name("c"))
+    {
+        if c.has_tag_name("row") {
+            row_number = match c.attribute("r") {
+                Some(r) => r
+                    .parse()
+                    .map_err(|_| CellsError::InvalidCellReference(r.to_string()))?,
+                None => row_number
+                    .checked_add(1)
+                    .ok_or(CellsError::Unsupported("xlsx load"))?,
+            };
+            if let Some(index) = row_number.checked_sub(1) {
+                load_row_properties(&mut ws, c, index, style_infos);
+            }
+            next_col = 0;
+            continue;
+        }
+        let (row, col) = match c.attribute("r") {
+            // Some writers concatenate the zero-based column number and row
+            // (01, 11, 21). Recover only when both match the row's cursor.
+            Some(addr)
+                if row_number != 0
+                    && addr.as_bytes().first().is_some_and(u8::is_ascii_digit)
+                    && addr == format!("{next_col}{row_number}") =>
+            {
+                (row_number - 1, next_col)
+            }
+            Some(addr) if !addr.is_empty() && addr.bytes().all(|b| b.is_ascii_alphabetic()) => {
+                parse_a1_address(&format!("{addr}{row_number}"))?
+            }
+            Some(addr) => parse_a1_address(addr)?,
+            None => (
+                row_number
+                    .checked_sub(1)
+                    .ok_or(CellsError::Unsupported("xlsx load"))?,
+                next_col,
+            ),
+        };
+        row_number = row + 1;
+        next_col = col
+            .checked_add(1)
             .ok_or(CellsError::Unsupported("xlsx load"))?;
-        let (row, col) = parse_a1_address(addr)?;
         let t = c.attribute("t").unwrap_or_default();
         let style_index = c.attribute("s").and_then(|s| s.parse::<usize>().ok());
         let value_node = c.children().find(|n| n.has_tag_name("v"));
@@ -163,19 +471,42 @@ pub(crate) fn load_worksheet_xml(
             String::new()
         });
 
+        let mut original_serial = None;
         let value = if let Some(vnode) = value_node {
             let raw = vnode.text().unwrap_or_default();
             match t {
                 "str" => CellValue::String(raw.to_string()),
+                "d" => match parse_xlsx_date(raw) {
+                    Some(date) => {
+                        if strict {
+                            // Excel reads Strict ISO dates from 1899-12-30 without
+                            // the fictitious leap day, and clamps pre-epoch dates.
+                            let serial = excel_serial_from_datetime(date, date_system);
+                            if date_system == DateSystem::Windows1900 && serial < 60.0 {
+                                original_serial = Some((serial + 1.0).max(0.0));
+                            } else if serial < 0.0 {
+                                original_serial = Some(0.0);
+                            }
+                        }
+                        CellValue::DateTime(date)
+                    }
+                    None => CellValue::String(raw.to_string()),
+                },
+                // Blank numeric and shared-string values can still carry styles.
+                "" | "n" | "s" if raw.trim().is_empty() => CellValue::Empty,
                 "s" => {
                     let idx = raw
+                        .trim()
                         .parse::<usize>()
                         .map_err(|_| CellsError::Unsupported("xlsx load"))?;
-                    let val = shared_strings
+                    let (val, rich_xml) = shared_strings
                         .get(idx)
-                        .cloned()
                         .ok_or(CellsError::Unsupported("xlsx load"))?;
-                    CellValue::String(val)
+                    if let Some(rich_xml) = rich_xml {
+                        ws.rich_text_cells
+                            .insert((row, col), (val.clone(), rich_xml.clone()));
+                    }
+                    CellValue::String(val.clone())
                 }
                 "b" => CellValue::Bool(raw == "1" || raw.eq_ignore_ascii_case("true")),
                 "e" => CellValue::Error(raw.to_string()),
@@ -185,7 +516,16 @@ pub(crate) fn load_worksheet_xml(
                             .and_then(|idx| style_infos.get(idx))
                             .is_some_and(|info| info.is_date)
                         {
-                            CellValue::DateTime(datetime_from_excel_serial(n, date_system)?)
+                            datetime_from_excel_serial(n, date_system).map_or(
+                                CellValue::Number(n),
+                                |date| {
+                                    // Retain only serials that lose precision in the date model.
+                                    if excel_serial_from_datetime(date, date_system) != n {
+                                        original_serial = Some(n);
+                                    }
+                                    CellValue::DateTime(date)
+                                },
+                            )
                         } else {
                             CellValue::Number(n)
                         }
@@ -197,7 +537,16 @@ pub(crate) fn load_worksheet_xml(
         } else if let Some(ref formula) = formula_text {
             CellValue::Formula(formula.clone())
         } else if t == "inlineStr" {
-            CellValue::String(extract_inline_string(c))
+            let text = extract_inline_string(c);
+            if let Some(rich_xml) = c
+                .children()
+                .find(|node| node.has_tag_name("is"))
+                .and_then(rich_inline_string_xml)
+            {
+                ws.rich_text_cells
+                    .insert((row, col), (text.clone(), rich_xml));
+            }
+            CellValue::String(text)
         } else {
             CellValue::Empty
         };
@@ -206,46 +555,75 @@ pub(crate) fn load_worksheet_xml(
             ws.set_cell_value(row, col, CellValue::Formula(formula));
             if !matches!(value, CellValue::Empty | CellValue::Formula(_)) {
                 ws.formula_cached_values.insert((row, col), value);
+            } else if value_node.is_none() {
+                if let Some(kind) = ["str", "b", "e"].into_iter().find(|kind| *kind == t) {
+                    ws.uncached_formula_types.insert((row, col), kind);
+                }
             }
         } else {
             ws.set_cell_value(row, col, value);
         }
-        if let Some(idx) = style_index.and_then(|idx| style_infos.get(idx)) {
-            if idx.number_format.is_some()
-                || style_has_custom_font_info(idx)
-                || idx.pattern != FillPattern::None
-                || idx.fill_color.is_some()
-                || idx.background_color.is_some()
-                || idx.borders != Borders::default()
-                || idx.horizontal_alignment.is_some()
-                || idx.vertical_alignment.is_some()
-                || idx.wrap_text
-                || idx.indent_level > 0
-                || idx.text_rotation != 0
-                || idx.shrink_to_fit
-                || idx.reading_order != 0
-                || idx.relative_indent != 0
-                || !idx.is_locked
-                || idx.is_hidden
-                || idx.quote_prefix
-            {
-                ws.cell_styles
-                    .insert((row, col), style_from_parsed_info(idx));
-                if let Some(style_index) = style_index {
-                    ws.original_cell_style_indices
-                        .insert((row, col), style_index);
+        if let Some(serial) = original_serial {
+            ws.original_date_serials
+                .insert((row, col), (date_system, serial));
+        }
+        // A rich value may have only a #VALUE! fallback in the worksheet.
+        if let Some(index) = c.attribute("vm").and_then(|v| v.parse().ok()) {
+            ws.value_metadata_indices.insert((row, col), index);
+        }
+        if let Some(node) = formula_node.filter(|node| node.attribute("t") == Some("dataTable")) {
+            let mut attributes = String::from(r#" t="dataTable""#);
+            for name in ["ref", "dt2D", "dtr", "r1", "r2", "del1", "del2", "ca"] {
+                if let Some(value) = node.attribute(name) {
+                    attributes.push_str(&format!(r#" {name}="{}""#, xml_escape(value)));
                 }
             }
+            ws.imported_formulas.insert(
+                (row, col),
+                worksheet::ImportedFormula::DataTable(attributes),
+            );
+        } else if let Some(node) = formula_node.filter(|node| node.attribute("t") == Some("array"))
+        {
+            let mut attributes = String::from(r#" t="array""#);
+            for name in ["ref", "aca", "ca", "bx"] {
+                if let Some(value) = node.attribute(name) {
+                    attributes.push_str(&format!(r#" {name}="{}""#, xml_escape(value)));
+                }
+            }
+            ws.imported_formulas.insert(
+                (row, col),
+                worksheet::ImportedFormula::Array {
+                    attributes,
+                    metadata_index: c.attribute("cm").and_then(|v| v.parse().ok()),
+                },
+            );
+        } else if formula_node.is_some_and(|node| parse_bool_attr(node.attribute("ca"), false)) {
+            // Expanded shared formulas still carry their own calculation flag.
+            ws.imported_formulas
+                .insert((row, col), worksheet::ImportedFormula::CalculateCell);
+        }
+        if let Some(index) = style_index.filter(|index| style_infos.get(*index).is_some()) {
+            // An explicit default-looking style still overrides row/column
+            // fonts and borders, which Excel uses when computing automatic heights.
+            ws.cell_styles
+                .insert((row, col), style_from_parsed_info(&style_infos[index]));
+            ws.original_cell_style_indices.insert((row, col), index);
         }
     }
 
-    for m in doc.descendants().filter(|n| n.has_tag_name("mergeCell")) {
-        if let Some(r) = m.attribute("ref") {
-            ws.merge_a1(r)?;
-        }
-    }
+    ws.merged_ranges = parse_merged_ranges(&doc)?;
 
     for col in doc.descendants().filter(|n| n.has_tag_name("col")) {
+        let mut outline = String::new();
+        for name in ["outlineLevel", "collapsed"] {
+            if let Some(value) = col.attribute(name) {
+                outline.push_str(&format!(r#" {name}="{}""#, xml_escape(value)));
+            }
+        }
+        let style_index = col
+            .attribute("style")
+            .and_then(|value| value.parse::<usize>().ok())
+            .filter(|index| style_infos.get(*index).is_some());
         let min = col.attribute("min").and_then(|v| v.parse::<u32>().ok());
         let max = col.attribute("max").and_then(|v| v.parse::<u32>().ok());
         let width = col.attribute("width").and_then(|v| v.parse::<f64>().ok());
@@ -253,26 +631,28 @@ pub(crate) fn load_worksheet_xml(
             .attribute("hidden")
             .map(|v| matches!(v, "1" | "true" | "TRUE"))
             .unwrap_or(false);
+        let layout = worksheet::ColumnLayout {
+            width,
+            hidden,
+            custom_width: parse_bool_attr(col.attribute("customWidth"), false),
+            best_fit: parse_bool_attr(col.attribute("bestFit"), false),
+        };
         if let (Some(min), Some(max)) = (min, max) {
             for one_based_column in min..=max {
                 let zero_based = one_based_column.saturating_sub(1);
-                ws.column_properties
-                    .insert(zero_based, ColumnProperties { width, hidden });
+                ws.column_properties.insert(zero_based, layout);
+                if !outline.is_empty() {
+                    ws.column_outline_attributes
+                        .insert(zero_based, outline.clone());
+                }
+                if let Some(index) = style_index {
+                    ws.original_column_styles.insert(zero_based, index);
+                }
             }
         }
     }
 
     Ok(ws)
-}
-
-fn style_has_custom_font_info(style: &ParsedStyleInfo) -> bool {
-    style.font_name != "Calibri"
-        || style.font_size != FontSize(11.0)
-        || style.font_underline != FontUnderlineType::None
-        || style.bold
-        || style.italic
-        || style.strikeout
-        || style.font_color.is_some()
 }
 
 fn parse_bool_attr(value: Option<&str>, default: bool) -> bool {

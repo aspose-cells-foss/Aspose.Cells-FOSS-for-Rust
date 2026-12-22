@@ -1,9 +1,24 @@
 use super::*;
+use std::collections::BTreeSet;
+
+pub(crate) const ROW_DESCENT_NS: &str =
+    "http://schemas.microsoft.com/office/spreadsheetml/2009/9/ac";
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum ImportedFormula {
+    CalculateCell,
+    DataTable(String),
+    Array {
+        attributes: String,
+        metadata_index: Option<u32>,
+    },
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ChartsheetData {
     pub raw_xml: String,
     pub drawing_relationship_id: String,
+    pub auxiliary_relationships: Vec<RelationshipRecord>,
     pub drawing_part_path: String,
     pub drawing_xml: String,
     pub charts: Vec<ChartData>,
@@ -21,6 +36,14 @@ pub struct FreezePane {
 pub struct ColumnProperties {
     pub width: Option<f64>,
     pub hidden: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub(crate) struct ColumnLayout {
+    pub width: Option<f64>,
+    pub hidden: bool,
+    pub custom_width: bool,
+    pub best_fit: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -41,31 +64,79 @@ pub struct Worksheet {
     pub(crate) original_drawing_relationship_id: Option<String>,
     pub(crate) original_drawing_part_path: Option<String>,
     pub(crate) original_drawing_xml: Option<String>,
+    pub(crate) charts_modified: bool,
     pub(crate) original_drawing_relationships_xml: Option<String>,
     pub(crate) preserved_drawing_parts: Vec<PreservedPackagePart>,
     pub(crate) original_comments_relationship_id: Option<String>,
     pub(crate) original_comments_part_path: Option<String>,
     pub(crate) original_comment_vml_relationship_id: Option<String>,
     pub(crate) original_comment_vml_part_path: Option<String>,
+    pub(crate) original_comments_xml: Option<String>,
+    pub(crate) comment_parts: Vec<PreservedPackagePart>,
+    pub(crate) original_comment_vml_xml: Option<String>,
+    pub(crate) original_comments: Vec<CommentData>,
+    pub(crate) raw_objects_xml: String,
+    pub(crate) custom_sheet_views_xml: Option<String>,
+    pub(crate) sheet_sort_state_xml: Option<String>,
+    pub(crate) data_consolidate_xml: Option<String>,
+    pub(crate) cell_watches_xml: Option<String>,
+    pub(crate) ignored_errors_xml: Option<String>,
+    pub(crate) standalone_filter_database_xml: Option<String>,
+    pub(crate) standalone_conditional_formats_xml: String,
+    pub(crate) sheet_calc_properties_xml: Option<String>,
+    pub(crate) header_footer_drawing_id: Option<String>,
+    pub(crate) preserved_extensions_xml: String,
+    pub(crate) control_relationships: Vec<RelationshipRecord>,
+    pub(crate) pivot_table_relationships: Vec<RelationshipRecord>,
+    pub(crate) control_parts: Vec<PreservedPackagePart>,
     pub(crate) visibility: SheetVisibility,
     pub(crate) chartsheet_data: Option<ChartsheetData>,
     pub(crate) tab_color: Option<ColorValue>,
+    pub(crate) original_tab_color_xml: Option<String>,
+    pub(crate) original_outline_properties_xml: Option<String>,
+    pub(crate) sheet_property_attributes: String,
+    pub(crate) custom_properties_xml: Option<String>,
+    pub(crate) web_publish_items_xml: Option<String>,
     pub(crate) show_grid_lines: bool,
     pub(crate) show_row_column_headers: bool,
     pub(crate) show_zeros: bool,
     pub(crate) right_to_left: bool,
     pub(crate) zoom_scale: i32,
+    pub(crate) original_sheet_view_present: bool,
+    pub(crate) workbook_view_id: u32,
+    pub(crate) additional_sheet_views_xml: String,
+    pub(crate) sheet_view_mode: Option<String>,
+    pub(crate) sheet_view_position_attributes: String,
+    pub(crate) sheet_view_selections_xml: String,
     pub(crate) display_culture: String,
     pub(crate) default_style: Rc<RefCell<CellStyle>>,
     pub(crate) cells: BTreeMap<(u32, u32), CellValue>,
     pub(crate) cell_styles: BTreeMap<(u32, u32), CellStyle>,
     pub(crate) original_cell_style_indices: BTreeMap<(u32, u32), usize>,
+    // Original text and run formatting, retained only while the text is unchanged.
+    pub(crate) rich_text_cells: BTreeMap<(u32, u32), (String, String)>,
     pub(crate) cell_borders: BTreeMap<(u32, u32), Border>,
     pub(crate) formula_cached_values: BTreeMap<(u32, u32), CellValue>,
-    pub(crate) column_properties: BTreeMap<u32, ColumnProperties>,
+    // A formula can declare its result type even when there is no cached <v>.
+    pub(crate) uncached_formula_types: BTreeMap<(u32, u32), &'static str>,
+    pub(crate) original_date_serials: BTreeMap<(u32, u32), (DateSystem, f64)>,
+    pub(crate) imported_formulas: BTreeMap<(u32, u32), ImportedFormula>,
+    pub(crate) value_metadata_indices: BTreeMap<(u32, u32), u32>,
+    pub(crate) column_properties: BTreeMap<u32, ColumnLayout>,
+    pub(crate) original_column_styles: BTreeMap<u32, usize>,
+    pub(crate) column_outline_attributes: BTreeMap<u32, String>,
     pub(crate) row_properties: BTreeMap<u32, RowProperties>,
+    pub(crate) custom_height_overrides: BTreeMap<u32, bool>,
+    pub(crate) original_row_styles: BTreeMap<u32, (usize, bool)>,
+    pub(crate) row_layout_attributes: BTreeMap<u32, String>,
+    pub(crate) raw_sheet_format_xml: Option<String>,
     pub(crate) freeze_pane: Option<FreezePane>,
+    pub(crate) original_pane_xml: Option<String>,
     pub(crate) protection: Option<WorksheetProtection>,
+    pub(crate) original_sheet_protection: Option<(WorksheetProtection, String)>,
+    pub(crate) protected_ranges_xml: Option<String>,
+    pub(crate) scenarios_xml: Option<String>,
+    pub(crate) phonetic_properties_xml: Option<String>,
     pub(crate) page_setup: PageSetup,
     pub(crate) auto_filter: AutoFilterData,
     pub(crate) hyperlinks: Vec<HyperlinkData>,
@@ -75,7 +146,10 @@ pub struct Worksheet {
     pub(crate) charts: Vec<ChartData>,
     pub(crate) tables: Vec<ListObjectData>,
     pub(crate) sparkline_groups: Vec<SparklineGroupData>,
+    pub(crate) original_sparklines: Option<(Vec<SparklineGroupData>, String)>,
     pub(crate) validations: Vec<ValidationModel>,
+    pub(crate) validation_attributes: String,
+    pub(crate) extended_validation_attributes: String,
     pub(crate) conditional_formattings: Vec<ConditionalFormattingModel>,
     pub(crate) merged_ranges: Vec<CellRange>,
 }
@@ -94,31 +168,77 @@ impl Worksheet {
             original_drawing_relationship_id: None,
             original_drawing_part_path: None,
             original_drawing_xml: None,
+            charts_modified: false,
             original_drawing_relationships_xml: None,
             preserved_drawing_parts: Vec::new(),
             original_comments_relationship_id: None,
             original_comments_part_path: None,
             original_comment_vml_relationship_id: None,
             original_comment_vml_part_path: None,
+            original_comments_xml: None,
+            comment_parts: Vec::new(),
+            original_comment_vml_xml: None,
+            original_comments: Vec::new(),
+            raw_objects_xml: String::new(),
+            custom_sheet_views_xml: None,
+            sheet_sort_state_xml: None,
+            data_consolidate_xml: None,
+            cell_watches_xml: None,
+            ignored_errors_xml: None,
+            standalone_filter_database_xml: None,
+            standalone_conditional_formats_xml: String::new(),
+            sheet_calc_properties_xml: None,
+            header_footer_drawing_id: None,
+            preserved_extensions_xml: String::new(),
+            control_relationships: Vec::new(),
+            pivot_table_relationships: Vec::new(),
+            control_parts: Vec::new(),
             visibility: SheetVisibility::Visible,
             chartsheet_data: None,
             tab_color: None,
+            original_tab_color_xml: None,
+            original_outline_properties_xml: None,
+            sheet_property_attributes: String::new(),
+            custom_properties_xml: None,
+            web_publish_items_xml: None,
             show_grid_lines: true,
             show_row_column_headers: true,
             show_zeros: true,
             right_to_left: false,
             zoom_scale: 100,
+            original_sheet_view_present: false,
+            workbook_view_id: 0,
+            additional_sheet_views_xml: String::new(),
+            sheet_view_mode: None,
+            sheet_view_position_attributes: String::new(),
+            sheet_view_selections_xml: String::new(),
             display_culture: "InvariantCulture".to_string(),
             default_style,
             cells: BTreeMap::new(),
             cell_styles: BTreeMap::new(),
             original_cell_style_indices: BTreeMap::new(),
+            rich_text_cells: BTreeMap::new(),
             cell_borders: BTreeMap::new(),
             formula_cached_values: BTreeMap::new(),
+            uncached_formula_types: BTreeMap::new(),
+            original_date_serials: BTreeMap::new(),
+            imported_formulas: BTreeMap::new(),
+            value_metadata_indices: BTreeMap::new(),
             column_properties: BTreeMap::new(),
+            original_column_styles: BTreeMap::new(),
+            column_outline_attributes: BTreeMap::new(),
             row_properties: BTreeMap::new(),
+            custom_height_overrides: BTreeMap::new(),
+            original_row_styles: BTreeMap::new(),
+            row_layout_attributes: BTreeMap::new(),
+            raw_sheet_format_xml: None,
             freeze_pane: None,
+            original_pane_xml: None,
             protection: None,
+            original_sheet_protection: None,
+            protected_ranges_xml: None,
+            scenarios_xml: None,
+            phonetic_properties_xml: None,
             page_setup: PageSetup::new(),
             auto_filter: AutoFilterData::default(),
             hyperlinks: Vec::new(),
@@ -128,7 +248,10 @@ impl Worksheet {
             charts: Vec::new(),
             tables: Vec::new(),
             sparkline_groups: Vec::new(),
+            original_sparklines: None,
             validations: Vec::new(),
+            validation_attributes: String::new(),
+            extended_validation_attributes: String::new(),
             conditional_formattings: Vec::new(),
             merged_ranges: Vec::new(),
         }
@@ -205,6 +328,7 @@ impl Worksheet {
 
     /// Sets the worksheet tab color.
     pub fn set_tab_color(&mut self, value: Color) {
+        self.original_tab_color_xml = None;
         self.tab_color = if value == Color::default() {
             None
         } else {
@@ -298,10 +422,21 @@ impl Worksheet {
 
     /// Sets the associated value.
     pub fn set_cell_value(&mut self, row: u32, column: u32, value: CellValue) {
+        self.imported_formulas.remove(&(row, column));
+        self.uncached_formula_types.remove(&(row, column));
+        self.original_date_serials.remove(&(row, column));
+        self.value_metadata_indices.remove(&(row, column));
         if !matches!(value, CellValue::Formula(_)) {
             self.formula_cached_values.remove(&(row, column));
         }
         self.cells.insert((row, column), value);
+    }
+
+    fn original_date_serial(&self, row: u32, column: u32, system: DateSystem) -> Option<f64> {
+        self.original_date_serials
+            .get(&(row, column))
+            .filter(|(original, _)| *original == system)
+            .map(|(_, serial)| *serial)
     }
 
     /// Gets the associated value.
@@ -346,8 +481,9 @@ impl Worksheet {
         formula: impl Into<String>,
         cached_value: CellValue,
     ) {
-        self.cells.insert(
-            (row, column),
+        self.set_cell_value(
+            row,
+            column,
             CellValue::Formula(normalize_formula(formula.into())),
         );
         self.formula_cached_values
@@ -570,26 +706,15 @@ impl Worksheet {
         ColumnsMut::from_write(self)
     }
 
-    pub(crate) fn merge_a1(&mut self, range: &str) -> Result<(), CellsError> {
-        let candidate = parse_a1_range(range)?;
-        if self
-            .merged_ranges
-            .iter()
-            .any(|existing| ranges_overlap(*existing, candidate))
-        {
-            return Err(CellsError::OverlappingMergedRange);
-        }
-
-        self.merged_ranges.push(candidate);
-        Ok(())
-    }
-
     pub(crate) fn merged_ranges(&self) -> &[CellRange] {
         &self.merged_ranges
     }
 
     /// Gets the current freeze-pane settings, if any.
     pub fn freeze_panes(&mut self, row_split: u32, column_split: u32) {
+        // Imported selections may refer to panes that no longer exist.
+        self.sheet_view_selections_xml.clear();
+        self.original_pane_xml = None;
         self.freeze_pane = Some(FreezePane {
             row_split,
             column_split,
@@ -598,6 +723,8 @@ impl Worksheet {
 
     /// Removes any frozen panes from the worksheet view.
     pub fn unfreeze_panes(&mut self) {
+        self.sheet_view_selections_xml.clear();
+        self.original_pane_xml = None;
         self.freeze_pane = None;
     }
 
@@ -664,14 +791,10 @@ impl Worksheet {
     /// Sets the associated value.
     pub fn set_column_width(&mut self, column: u32, width: f64) -> Result<(), CellsError> {
         Self::validate_column_width(width)?;
-        let entry = self
-            .column_properties
-            .entry(column)
-            .or_insert(ColumnProperties {
-                width: None,
-                hidden: false,
-            });
+        let entry = self.column_properties.entry(column).or_default();
         entry.width = Some(width);
+        entry.custom_width = true;
+        entry.best_fit = false;
         Ok(())
     }
 
@@ -679,6 +802,8 @@ impl Worksheet {
     pub fn clear_column_width(&mut self, column: u32) {
         if let Some(entry) = self.column_properties.get_mut(&column) {
             entry.width = None;
+            entry.custom_width = false;
+            entry.best_fit = false;
             if !entry.hidden {
                 self.column_properties.remove(&column);
             }
@@ -687,13 +812,7 @@ impl Worksheet {
 
     /// Sets the associated value.
     pub fn set_column_hidden(&mut self, column: u32, hidden: bool) {
-        let entry = self
-            .column_properties
-            .entry(column)
-            .or_insert(ColumnProperties {
-                width: None,
-                hidden: false,
-            });
+        let entry = self.column_properties.entry(column).or_default();
         entry.hidden = hidden;
         if entry.width.is_none() && !entry.hidden {
             self.column_properties.remove(&column);
@@ -712,7 +831,12 @@ impl Worksheet {
 
     /// Gets stored column properties for the specified column, if present.
     pub fn column_properties(&self, column: u32) -> Option<ColumnProperties> {
-        self.column_properties.get(&column).copied()
+        self.column_properties
+            .get(&column)
+            .map(|layout| ColumnProperties {
+                width: layout.width,
+                hidden: layout.hidden,
+            })
     }
 
     fn validate_row_height(height: f64) -> Result<(), CellsError> {
@@ -727,6 +851,7 @@ impl Worksheet {
     /// Sets the associated value.
     pub fn set_row_height(&mut self, row: u32, height: f64) -> Result<(), CellsError> {
         Self::validate_row_height(height)?;
+        self.custom_height_overrides.remove(&row);
         let entry = self.row_properties.entry(row).or_insert(RowProperties {
             height: None,
             hidden: false,
@@ -737,6 +862,7 @@ impl Worksheet {
 
     /// Clears row height.
     pub fn clear_row_height(&mut self, row: u32) {
+        self.custom_height_overrides.remove(&row);
         if let Some(entry) = self.row_properties.get_mut(&row) {
             entry.height = None;
             if !entry.hidden {
@@ -789,18 +915,42 @@ impl Worksheet {
                 " xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"",
             );
         }
+        // Bind once, even when every row in the worksheet has a descent value.
+        if self
+            .row_layout_attributes
+            .values()
+            .any(|attrs| attrs.contains("x14ac:dyDescent"))
+        {
+            xml.push_str(&format!(r#" xmlns:x14ac="{ROW_DESCENT_NS}""#));
+        }
         xml.push('>');
-        if let Some(sheet_props) = sheet_properties_xml(&self.page_setup, self.tab_color) {
+        if let Some(sheet_props) = sheet_properties_xml(
+            &self.page_setup,
+            self.tab_color,
+            self.original_tab_color_xml.as_deref(),
+            self.original_outline_properties_xml.as_deref(),
+            &self.sheet_property_attributes,
+        ) {
             xml.push_str(&sheet_props);
         }
-        if self.freeze_pane.is_some()
+        // Excel can interpret row heights differently when a loaded default
+        // sheetView is omitted, even if the explicit row heights are unchanged.
+        if self.original_sheet_view_present
+            || self.freeze_pane.is_some()
             || !self.show_grid_lines
             || !self.show_row_column_headers
             || !self.show_zeros
             || self.right_to_left
             || self.zoom_scale != 100
         {
-            xml.push_str("<sheetViews><sheetView workbookViewId=\"0\"");
+            xml.push_str(&format!(
+                r#"<sheetViews><sheetView workbookViewId="{}""#,
+                self.workbook_view_id
+            ));
+            xml.push_str(&self.sheet_view_position_attributes);
+            if let Some(mode) = &self.sheet_view_mode {
+                xml.push_str(&format!(r#" view="{}""#, xml_escape(mode)));
+            }
             if !self.show_grid_lines {
                 xml.push_str(r#" showGridLines="0""#);
             }
@@ -817,15 +967,57 @@ impl Worksheet {
                 xml.push_str(&format!(r#" zoomScale="{}""#, self.zoom_scale));
             }
             xml.push('>');
-            if let Some(pane) = self.freeze_pane {
+            if let Some(pane_xml) = &self.original_pane_xml {
+                xml.push_str(pane_xml);
+            } else if let Some(pane) = self.freeze_pane {
                 xml.push_str(&freeze_pane_xml(pane));
             }
-            xml.push_str("</sheetView></sheetViews>");
+            xml.push_str(&self.sheet_view_selections_xml);
+            xml.push_str("</sheetView>");
+            xml.push_str(&self.additional_sheet_views_xml);
+            xml.push_str("</sheetViews>");
         }
-        if !self.column_properties.is_empty() {
+        if let Some(sheet_format) = &self.raw_sheet_format_xml {
+            xml.push_str(sheet_format);
+        }
+        let columns: BTreeSet<_> = self
+            .column_properties
+            .keys()
+            .chain(self.original_column_styles.keys())
+            .chain(self.column_outline_attributes.keys())
+            .copied()
+            .collect();
+        if !columns.is_empty() {
             xml.push_str("<cols>");
-            for (column, props) in &self.column_properties {
-                xml.push_str(&column_properties_xml(*column, *props));
+            let layout = |column: u32| {
+                let props = self
+                    .column_properties
+                    .get(&column)
+                    .copied()
+                    .unwrap_or_default();
+                let style_index = self
+                    .original_column_styles
+                    .get(&column)
+                    .copied()
+                    .filter(|index| original_styles.get(*index).is_some());
+                let outline = self
+                    .column_outline_attributes
+                    .get(&column)
+                    .map(String::as_str)
+                    .unwrap_or_default();
+                (props, style_index, outline)
+            };
+            // Excel often applies a single default style all the way through XFD.
+            let mut columns = columns.into_iter().peekable();
+            while let Some(first) = columns.next() {
+                let state = layout(first);
+                let mut last = first;
+                while let Some(next) = columns.next_if(|&n| n == last + 1 && layout(n) == state) {
+                    last = next;
+                }
+                xml.push_str(&column_properties_xml(
+                    first, last, state.0, state.1, state.2,
+                ));
             }
             xml.push_str("</cols>");
         }
@@ -840,6 +1032,15 @@ impl Worksheet {
             }
         }
         for &row in self.row_properties.keys() {
+            rows.entry(row).or_default();
+        }
+        for &row in self.custom_height_overrides.keys() {
+            rows.entry(row).or_default();
+        }
+        for &row in self.original_row_styles.keys() {
+            rows.entry(row).or_default();
+        }
+        for &row in self.row_layout_attributes.keys() {
             rows.entry(row).or_default();
         }
         let synthetic_table_cells = synthetic_table_cells(self);
@@ -860,18 +1061,37 @@ impl Worksheet {
         for (row, columns) in rendered_rows {
             let props = self.row_properties.get(&row).copied();
             let mut row_attrs = format!(r#" r="{}""#, row + 1);
-            if let Some(props) = props {
-                if let Some(height) = props.height {
-                    row_attrs.push_str(&format!(r#" ht="{height}" customHeight="1""#));
+            if let Some(attributes) = self.row_layout_attributes.get(&row) {
+                row_attrs.push_str(attributes);
+            }
+            if let Some(&(index, custom_format)) = self.original_row_styles.get(&row) {
+                // Loaded workbooks retain their original stylesheet and indices.
+                if original_styles.get(index).is_some() {
+                    row_attrs.push_str(&format!(r#" s="{index}""#));
+                    if custom_format {
+                        row_attrs.push_str(r#" customFormat="1""#);
+                    }
                 }
-                if props.hidden {
-                    row_attrs.push_str(r#" hidden="1""#);
-                }
+            }
+            let height = props.and_then(|p| p.height);
+            if let Some(value) = height {
+                row_attrs.push_str(&format!(r#" ht="{value}""#));
+            }
+            if self
+                .custom_height_overrides
+                .get(&row)
+                .copied()
+                .unwrap_or(height.is_some())
+            {
+                row_attrs.push_str(r#" customHeight="1""#);
+            }
+            if props.is_some_and(|p| p.hidden) {
+                row_attrs.push_str(r#" hidden="1""#);
             }
             xml.push_str(&format!("<row{row_attrs}>"));
             for column in columns {
                 let addr = to_a1_address(row, column);
-                let style_attr = style_attribute_for_cell(
+                let mut cell_attrs = style_attribute_for_cell(
                     (row, column),
                     self.cell_styles.get(&(row, column)),
                     &self.original_cell_style_indices,
@@ -879,6 +1099,10 @@ impl Worksheet {
                     &default_style,
                     style_index_map,
                 );
+                let has_style = !cell_attrs.is_empty();
+                if let Some(index) = self.value_metadata_indices.get(&(row, column)) {
+                    cell_attrs.push_str(&format!(r#" vm="{index}""#));
+                }
                 let value = self
                     .cells
                     .get(&(row, column))
@@ -886,97 +1110,141 @@ impl Worksheet {
                     .unwrap_or(&CellValue::Empty);
                 match value {
                     CellValue::String(v) => {
+                        if let Some((_, rich_xml)) = self
+                            .rich_text_cells
+                            .get(&(row, column))
+                            .filter(|(original, _)| original == v)
+                        {
+                            xml.push_str(&format!(
+                                "<c r=\"{addr}\"{cell_attrs} t=\"inlineStr\">{rich_xml}</c>"
+                            ));
+                            continue;
+                        }
                         let idx = shared_string_index.get(v).copied().unwrap_or(0);
                         xml.push_str(&format!(
-                            "<c r=\"{addr}\"{style_attr} t=\"s\"><v>{idx}</v></c>"
+                            "<c r=\"{addr}\"{cell_attrs} t=\"s\"><v>{idx}</v></c>"
                         ));
                     }
                     CellValue::Number(v) => {
-                        xml.push_str(&format!("<c r=\"{addr}\"{style_attr}><v>{v}</v></c>"));
+                        let v = xlsx_workbook_worksheet_writer::XlsxNumber(*v);
+                        xml.push_str(&format!("<c r=\"{addr}\"{cell_attrs}><v>{v}</v></c>"));
                     }
                     CellValue::Bool(v) => {
                         let b = if *v { 1 } else { 0 };
                         xml.push_str(&format!(
-                            "<c r=\"{addr}\"{style_attr} t=\"b\"><v>{b}</v></c>"
+                            "<c r=\"{addr}\"{cell_attrs} t=\"b\"><v>{b}</v></c>"
                         ));
                     }
                     CellValue::DateTime(v) => {
-                        let serial = excel_serial_from_datetime(*v, date_system);
-                        if style_attr.is_empty() {
-                            xml.push_str(&format!("<c r=\"{addr}\" s=\"1\"><v>{serial}</v></c>"));
-                        } else {
-                            xml.push_str(&format!(
-                                "<c r=\"{addr}\"{style_attr}><v>{serial}</v></c>"
-                            ));
+                        let serial = self
+                            .original_date_serial(row, column, date_system)
+                            .unwrap_or_else(|| excel_serial_from_datetime(*v, date_system));
+                        if !has_style {
+                            cell_attrs.push_str(r#" s="1""#);
                         }
+                        let serial = xlsx_workbook_worksheet_writer::XlsxNumber(serial);
+                        xml.push_str(&format!("<c r=\"{addr}\"{cell_attrs}><v>{serial}</v></c>"));
                     }
                     CellValue::Formula(v) => {
                         let cell_ref = (row, column);
                         xml.push_str(&format!("<c r=\"{addr}\""));
+                        xml.push_str(&cell_attrs);
+                        let imported = self.imported_formulas.get(&cell_ref);
+                        if let Some(ImportedFormula::Array {
+                            metadata_index: Some(index),
+                            ..
+                        }) = imported
+                        {
+                            xml.push_str(&format!(r#" cm="{index}""#));
+                        }
                         if let Some(cached) = self.formula_cached_values.get(&cell_ref) {
                             match cached {
                                 CellValue::Bool(_) => xml.push_str(r#" t="b""#),
                                 CellValue::String(_) => xml.push_str(r#" t="str""#),
                                 CellValue::Error(_) => xml.push_str(r#" t="e""#),
                                 CellValue::DateTime(_) => {
-                                    if style_attr.is_empty() {
+                                    if !has_style {
                                         xml.push_str(r#" s="1""#);
-                                    } else {
-                                        xml.push_str(&style_attr);
                                     }
                                 }
-                                _ => xml.push_str(&style_attribute_for_cell(
-                                    cell_ref,
-                                    self.cell_styles.get(&cell_ref),
-                                    &self.original_cell_style_indices,
-                                    original_styles,
-                                    &default_style,
-                                    style_index_map,
-                                )),
+                                _ => {}
                             }
-                        } else {
-                            xml.push_str(&style_attribute_for_cell(
-                                cell_ref,
-                                self.cell_styles.get(&cell_ref),
-                                &self.original_cell_style_indices,
-                                original_styles,
-                                &default_style,
-                                style_index_map,
-                            ));
+                        } else if let Some(kind) = self.uncached_formula_types.get(&cell_ref) {
+                            xml.push_str(&format!(r#" t="{kind}""#));
                         }
                         xml.push('>');
-                        // Never emit an empty `<f></f>`: Excel treats a formula cell
-                        // with no expression as unreadable content and offers to repair.
-                        if !v.is_empty() {
-                            xml.push_str(&format!("<f>{}</f>", xml_escape(v)));
+                        // Data tables use formula attributes instead of expression text.
+                        // Ordinary formulas must not emit an empty <f></f> element.
+                        match imported {
+                            Some(ImportedFormula::DataTable(attributes)) => {
+                                xml.push_str(&format!("<f{attributes}/>"));
+                            }
+                            Some(ImportedFormula::Array { attributes, .. }) => {
+                                xml.push_str(&format!("<f{attributes}>{}</f>", xml_escape(v)));
+                            }
+                            // Array dependents can carry a calculation flag without an expression.
+                            Some(ImportedFormula::CalculateCell) if v.is_empty() => {
+                                xml.push_str(r#"<f ca="1"/>"#);
+                            }
+                            Some(ImportedFormula::CalculateCell) | None => {
+                                if !v.is_empty() {
+                                    let attrs = if imported.is_some() { r#" ca="1""# } else { "" };
+                                    xml.push_str(&format!("<f{attrs}>{}</f>", xml_escape(v)));
+                                }
+                            }
                         }
                         if let Some(cached) = self.formula_cached_values.get(&cell_ref) {
-                            xml.push_str(&formula_cached_value_xml(cached, date_system));
+                            let serial = self.original_date_serial(row, column, date_system);
+                            xml.push_str(&formula_cached_value_xml(cached, date_system, serial));
                         }
                         xml.push_str("</c>");
                     }
                     CellValue::Error(v) => {
                         xml.push_str(&format!(
-                            "<c r=\"{addr}\"{style_attr} t=\"e\"><v>{}</v></c>",
+                            "<c r=\"{addr}\"{cell_attrs} t=\"e\"><v>{}</v></c>",
                             xml_escape(v)
                         ));
                     }
                     CellValue::Empty => {
-                        xml.push_str(&format!("<c r=\"{addr}\"{style_attr}/>"));
+                        xml.push_str(&format!("<c r=\"{addr}\"{cell_attrs}/>"));
                     }
                 }
             }
             xml.push_str("</row>");
         }
         xml.push_str("</sheetData>");
+        if let Some(calc) = &self.sheet_calc_properties_xml {
+            xml.push_str(calc);
+        }
 
-        if let Some(protection) = self.protection.and_then(worksheet_protection_xml) {
+        if let Some((_, original)) = self
+            .original_sheet_protection
+            .as_ref()
+            .filter(|(state, _)| Some(*state) == self.protection)
+        {
+            xml.push_str(original);
+        } else if let Some(protection) = self.protection.and_then(worksheet_protection_xml) {
             xml.push_str(&protection);
+        }
+        if let Some(ranges) = &self.protected_ranges_xml {
+            xml.push_str(ranges);
+        }
+        if let Some(scenarios) = &self.scenarios_xml {
+            xml.push_str(scenarios);
         }
         if let Some(auto_filter) = auto_filter_xml(&self.auto_filter) {
             xml.push_str(&auto_filter);
         }
+        if let Some(sort_state) = &self.sheet_sort_state_xml {
+            xml.push_str(sort_state);
+        }
+        if let Some(consolidate) = &self.data_consolidate_xml {
+            xml.push_str(consolidate);
+        }
 
+        if let Some(views) = &self.custom_sheet_views_xml {
+            xml.push_str(views);
+        }
         if !self.merged_ranges.is_empty() {
             xml.push_str(&format!(
                 "<mergeCells count=\"{}\">",
@@ -984,10 +1252,17 @@ impl Worksheet {
             ));
             for range in &self.merged_ranges {
                 let start = to_a1_address(range.start.row, range.start.column);
-                let end = to_a1_address(range.end.row, range.end.column);
-                xml.push_str(&format!("<mergeCell ref=\"{start}:{end}\"/>"));
+                if range.start == range.end {
+                    xml.push_str(&format!(r#"<mergeCell ref="{start}"/>"#));
+                } else {
+                    let end = to_a1_address(range.end.row, range.end.column);
+                    xml.push_str(&format!(r#"<mergeCell ref="{start}:{end}"/>"#));
+                }
             }
             xml.push_str("</mergeCells>");
+        }
+        if let Some(properties) = &self.phonetic_properties_xml {
+            xml.push_str(properties);
         }
 
         if let Some(conditional_formatting) =
@@ -995,7 +1270,7 @@ impl Worksheet {
         {
             xml.push_str(&conditional_formatting);
         }
-        if let Some(data_validations) = data_validations_xml(self) {
+        if let Some(data_validations) = data_validations_xml(self, false) {
             xml.push_str(&data_validations);
         }
         if let Some(hyperlinks) = worksheet_hyperlinks_xml(self) {
@@ -1019,17 +1294,49 @@ impl Worksheet {
         if let Some(column_breaks) = column_breaks_xml(&self.page_setup) {
             xml.push_str(&column_breaks);
         }
+        if let Some(properties) = &self.custom_properties_xml {
+            xml.push_str(properties);
+        }
+        if let Some(watches) = &self.cell_watches_xml {
+            xml.push_str(watches);
+        }
+        if let Some(errors) = &self.ignored_errors_xml {
+            xml.push_str(errors);
+        }
         if let Some(drawing) = worksheet_drawing_xml(self) {
             xml.push_str(&drawing);
+        }
+        // CT_Worksheet requires legacyDrawing before tableParts.
+        if let Some(legacy_drawing) = worksheet_legacy_drawing_xml(self) {
+            xml.push_str(&legacy_drawing);
+        }
+        if let Some(id) = &self.header_footer_drawing_id {
+            xml.push_str(&format!(r#"<legacyDrawingHF r:id="{}"/>"#, xml_escape(id)));
+        }
+        xml.push_str(&self.raw_objects_xml);
+        if let Some(items) = &self.web_publish_items_xml {
+            xml.push_str(items);
         }
         if let Some(table_parts) = worksheet_table_parts_xml(self) {
             xml.push_str(&table_parts);
         }
-        if let Some(legacy_drawing) = worksheet_legacy_drawing_xml(self) {
-            xml.push_str(&legacy_drawing);
-        }
-        if let Some(sparklines) = worksheet_sparklines_xml(self) {
-            xml.push_str(&sparklines);
+        let sparklines = worksheet_sparklines_xml(self);
+        let format_extensions =
+            xlsx_workbook_conditional_formatting::conditional_formatting_extensions_xml(self);
+        let extended_validations = data_validations_xml(self, true);
+        if sparklines.is_some()
+            || !format_extensions.is_empty()
+            || extended_validations.is_some()
+            || !self.preserved_extensions_xml.is_empty()
+        {
+            xml.push_str("<extLst>");
+            xml.push_str(&format_extensions);
+            if let Some(validations) = extended_validations {
+                xml.push_str(&validations);
+            }
+            xml.push_str(sparklines.as_deref().unwrap_or_default());
+            xml.push_str(&self.preserved_extensions_xml);
+            xml.push_str("</extLst>");
         }
 
         xml.push_str("</worksheet>");

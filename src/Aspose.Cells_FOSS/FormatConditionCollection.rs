@@ -213,8 +213,8 @@ impl<'a> FormatConditionCollection<'a> {
         owner: &mut Vec<ConditionalFormattingModel>,
         collection_index: usize,
     ) {
-        if owner[collection_index].areas.is_empty() || owner[collection_index].conditions.is_empty()
-        {
+        let collection = &owner[collection_index];
+        if (!collection.pivot && collection.areas.is_empty()) || collection.conditions.is_empty() {
             owner.remove(collection_index);
         }
     }

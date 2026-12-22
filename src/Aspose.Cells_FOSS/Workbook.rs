@@ -14,12 +14,24 @@ pub struct Workbook {
     pub(crate) original_document_properties: DocumentProperties,
     pub(crate) raw_core_properties_xml: Option<String>,
     pub(crate) raw_extended_properties_xml: Option<String>,
+    pub(crate) web_extension_taskpanes_path: Option<String>,
+    pub(crate) custom_ui_relationships: Vec<RelationshipRecord>,
     pub(crate) raw_theme_xml: Option<String>,
     pub(crate) original_theme_relationship_id: Option<String>,
     pub(crate) original_styles_relationship_id: Option<String>,
     pub(crate) original_shared_strings_relationship_id: Option<String>,
     pub(crate) raw_file_version_xml: Option<String>,
+    pub(crate) raw_file_sharing_xml: Option<String>,
+    pub(crate) web_publishing_xml: Option<String>,
+    pub(crate) smart_tag_properties_xml: Option<String>,
+    pub(crate) ole_size_xml: Option<String>,
+    pub(crate) file_recovery_xml: Option<String>,
+    pub(crate) raw_external_link_base_xml: Option<String>,
     pub(crate) raw_external_references_xml: Option<String>,
+    pub(crate) raw_pivot_caches_xml: Option<String>,
+    pub(crate) custom_workbook_views_xml: Option<String>,
+    pub(crate) global_builtin_names_xml: String,
+    pub(crate) raw_workbook_extensions_xml: Option<String>,
     pub(crate) preserved_workbook_relationships: Vec<RelationshipRecord>,
     pub(crate) preserved_package_parts: Vec<PreservedPackagePart>,
     pub(crate) raw_styles_xml: Option<String>,
@@ -56,7 +68,7 @@ impl Workbook {
     }
 
     fn validate_for_save(&self) -> Result<(), CellsError> {
-        self.validate_defined_names_for_save()?;
+        self.validate_defined_names()?;
         self.validate_charts_for_save()?;
         self.validate_chartsheets_for_save()?;
         self.validate_tables_for_save()?;
@@ -101,14 +113,18 @@ impl Workbook {
         Ok(())
     }
 
-    fn validate_defined_names_for_save(&self) -> Result<(), CellsError> {
-        for (index, defined_name) in self.defined_names.iter().enumerate() {
+    pub(crate) fn validate_defined_names(&self) -> Result<(), CellsError> {
+        let mut seen = std::collections::HashSet::with_capacity(self.defined_names.len());
+        for defined_name in &self.defined_names {
             self.ensure_valid_defined_name_scope(defined_name.local_sheet_index)?;
-            self.ensure_unique_defined_name(
-                Some(index),
-                &defined_name.name,
+            if !seen.insert((
                 defined_name.local_sheet_index,
-            )?;
+                defined_name.name.to_ascii_lowercase(),
+            )) {
+                return Err(CellsError::InvalidInput(
+                    "Defined name already exists in the same scope.".to_string(),
+                ));
+            }
         }
         Ok(())
     }
@@ -197,12 +213,24 @@ impl Workbook {
             original_document_properties: DocumentProperties::default(),
             raw_core_properties_xml: None,
             raw_extended_properties_xml: None,
+            web_extension_taskpanes_path: None,
+            custom_ui_relationships: Vec::new(),
             raw_theme_xml: None,
             original_theme_relationship_id: None,
             original_styles_relationship_id: None,
             original_shared_strings_relationship_id: None,
             raw_file_version_xml: None,
+            raw_file_sharing_xml: None,
+            web_publishing_xml: None,
+            smart_tag_properties_xml: None,
+            ole_size_xml: None,
+            file_recovery_xml: None,
+            raw_external_link_base_xml: None,
             raw_external_references_xml: None,
+            raw_pivot_caches_xml: None,
+            custom_workbook_views_xml: None,
+            global_builtin_names_xml: String::new(),
+            raw_workbook_extensions_xml: None,
             preserved_workbook_relationships: Vec::new(),
             preserved_package_parts: Vec::new(),
             raw_styles_xml: None,

@@ -106,46 +106,106 @@ impl<'a> Comment<'a> {
         self.model_mut().visible = value;
     }
 
-    /// Gets the comment box width in pixels. Must be at least 1.
+    /// Gets a mutable view of this comment's box position and size.
+    pub fn get_comment_shape(&mut self) -> CommentShape<'_> {
+        CommentShape {
+            model: self.model_mut(),
+        }
+    }
+
+    /// Gets a mutable view of this comment's box position and size.
+    pub fn comment_shape(&mut self) -> CommentShape<'_> {
+        self.get_comment_shape()
+    }
+
+    /// Gets the comment box width in pixels (96 pixels per inch).
     pub fn width(&self) -> f64 {
         self.get_width()
     }
 
-    /// Gets the comment box width in pixels. Must be at least 1.
+    /// Gets the comment box width in pixels (96 pixels per inch).
     pub fn get_width(&self) -> f64 {
         self.model().width
     }
 
-    /// Sets the comment box width in pixels. Must be at least 1.
+    /// Sets the comment box width in pixels. Must be finite and positive.
     pub fn set_width(&mut self, value: f64) -> Result<(), CellsError> {
-        if value <= 0.0 {
-            return Err(CellsError::InvalidInput(
-                "Comment width must be positive.".to_string(),
-            ));
-        }
-        self.model_mut().width = value;
-        Ok(())
+        self.get_comment_shape().set_width(value)
     }
 
-    /// Gets the comment box height in pixels. Must be at least 1.
+    /// Gets the comment box height in pixels (96 pixels per inch).
     pub fn height(&self) -> f64 {
         self.get_height()
     }
 
-    /// Gets the comment box height in pixels. Must be at least 1.
+    /// Gets the comment box height in pixels (96 pixels per inch).
     pub fn get_height(&self) -> f64 {
         self.model().height
     }
 
-    /// Sets the comment box height in pixels. Must be at least 1.
+    /// Sets the comment box height in pixels. Must be finite and positive.
     pub fn set_height(&mut self, value: f64) -> Result<(), CellsError> {
-        if value <= 0.0 {
-            return Err(CellsError::InvalidInput(
-                "Comment height must be positive.".to_string(),
-            ));
-        }
-        self.model_mut().height = value;
-        Ok(())
+        self.get_comment_shape().set_height(value)
+    }
+
+    /// Gets the comment box width in centimeters.
+    pub fn width_cm(&self) -> f64 {
+        self.get_width_cm()
+    }
+
+    /// Gets the comment box width in centimeters.
+    pub fn get_width_cm(&self) -> f64 {
+        self.get_width_inch() * 2.54
+    }
+
+    /// Sets the comment box width in centimeters. Must be finite and positive.
+    pub fn set_width_cm(&mut self, value: f64) -> Result<(), CellsError> {
+        self.set_width_inch(value / 2.54)
+    }
+
+    /// Gets the comment box height in centimeters.
+    pub fn height_cm(&self) -> f64 {
+        self.get_height_cm()
+    }
+
+    /// Gets the comment box height in centimeters.
+    pub fn get_height_cm(&self) -> f64 {
+        self.get_height_inch() * 2.54
+    }
+
+    /// Sets the comment box height in centimeters. Must be finite and positive.
+    pub fn set_height_cm(&mut self, value: f64) -> Result<(), CellsError> {
+        self.set_height_inch(value / 2.54)
+    }
+
+    /// Gets the comment box width in inches.
+    pub fn width_inch(&self) -> f64 {
+        self.get_width_inch()
+    }
+
+    /// Gets the comment box width in inches.
+    pub fn get_width_inch(&self) -> f64 {
+        self.get_width() / 96.0
+    }
+
+    /// Sets the comment box width in inches. Must be finite and positive.
+    pub fn set_width_inch(&mut self, value: f64) -> Result<(), CellsError> {
+        self.set_width(value * 96.0)
+    }
+
+    /// Gets the comment box height in inches.
+    pub fn height_inch(&self) -> f64 {
+        self.get_height_inch()
+    }
+
+    /// Gets the comment box height in inches.
+    pub fn get_height_inch(&self) -> f64 {
+        self.get_height() / 96.0
+    }
+
+    /// Sets the comment box height in inches. Must be finite and positive.
+    pub fn set_height_inch(&mut self, value: f64) -> Result<(), CellsError> {
+        self.set_height(value * 96.0)
     }
 
     /// Deletes this item from its owning collection.

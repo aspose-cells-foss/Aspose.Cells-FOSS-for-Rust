@@ -2,6 +2,10 @@ use super::*;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ValidationModel {
+    pub(crate) is_x14: bool,
+    pub(crate) is_checkbox: bool,
+    pub(crate) ime_mode: Option<String>,
+    pub(crate) alternate_list_xml: Option<String>,
     pub areas: Vec<CellArea>,
     pub validation_type: ValidationType,
     pub alert_style: ValidationAlertType,
@@ -21,6 +25,10 @@ pub struct ValidationModel {
 impl Default for ValidationModel {
     fn default() -> Self {
         Self {
+            is_x14: false,
+            is_checkbox: false,
+            ime_mode: None,
+            alternate_list_xml: None,
             areas: Vec::new(),
             validation_type: ValidationType::AnyValue,
             alert_style: ValidationAlertType::Stop,

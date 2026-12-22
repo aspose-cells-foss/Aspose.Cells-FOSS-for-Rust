@@ -16,6 +16,9 @@ impl CellAddress {
 
     pub(crate) fn parse(cell_reference: &str) -> Result<Self, CellsError> {
         let trimmed = cell_reference.trim();
+        // Absolute and mixed references address the same cell. Accept one
+        // anchor immediately before each component, never inside a component.
+        let trimmed = trimmed.strip_prefix('$').unwrap_or(trimmed);
         if trimmed.is_empty() {
             return Err(CellsError::InvalidCellReference(cell_reference.to_string()));
         }
@@ -34,6 +37,7 @@ impl CellAddress {
         }
 
         let (col_part, row_part) = trimmed.split_at(split_at);
+        let row_part = row_part.strip_prefix('$').unwrap_or(row_part);
         if !row_part.chars().all(|c| c.is_ascii_digit()) {
             return Err(CellsError::InvalidCellReference(cell_reference.to_string()));
         }

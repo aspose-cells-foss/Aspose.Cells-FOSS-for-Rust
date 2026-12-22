@@ -33,12 +33,13 @@ impl<'a> FilterColumn<'a> {
     /// Sets a value indicating whether hidden button.
     pub fn set_hidden_button(&mut self, value: bool) {
         self.model_mut().hidden_button = value;
+        self.model_mut().suppress_button = false;
     }
 
     /// Gets the filters.
     pub fn filters(&mut self) -> FilterValueCollection<'_> {
         FilterValueCollection {
-            values: &mut self.model_mut().filters,
+            column: self.model_mut(),
         }
     }
     /// Gets the filters.

@@ -9,36 +9,102 @@ const COMMENTS_CONTENT_TYPE: &str =
 
 pub(crate) fn worksheet_uses_comments(worksheet: &Worksheet) -> bool {
     !worksheet.comments.is_empty()
+        || (worksheet.original_comments.is_empty()
+            && worksheet.original_comments_xml.is_some()
+            && worksheet.original_comment_vml_xml.is_some())
+}
+
+fn worksheet_has_vml_controls(worksheet: &Worksheet) -> bool {
+    // A background picture alone has no VML part or legacyDrawing relationship.
+    let Some(xml) = worksheet.original_comment_vml_xml.as_deref() else {
+        return false;
+    };
+    // VML text boxes may contain HTML that is not well-formed XML. A
+    // standalone drawing with no imported notes can be retained verbatim.
+    worksheet.original_comments.is_empty()
+        || !worksheet.raw_objects_xml.is_empty()
+        || roxmltree::Document::parse(xml).is_ok_and(|doc| {
+            doc.descendants().any(|node| {
+                node.has_tag_name("ClientData")
+                    && node
+                        .attribute("ObjectType")
+                        .is_some_and(|kind| kind != "Note")
+            })
+        })
 }
 
 pub(crate) fn comment_content_type() -> &'static str {
     COMMENTS_CONTENT_TYPE
 }
 
-pub(crate) fn comments_part_path(sheet_index: usize) -> String {
+fn comments_part_path(sheet_index: usize) -> String {
     format!("xl/comments{sheet_index}.xml")
 }
 
-pub(crate) fn worksheet_comments_part_path(worksheet: &Worksheet, sheet_index: usize) -> String {
-    worksheet
-        .original_comments_part_path
-        .clone()
-        .unwrap_or_else(|| comments_part_path(sheet_index))
+pub(crate) struct CommentPartPaths {
+    pub comments: String,
+    pub vml_drawing: String,
 }
 
-pub(crate) fn vml_drawing_part_path(sheet_index: usize) -> String {
+fn vml_drawing_part_path(sheet_index: usize) -> String {
     format!("xl/drawings/vmlDrawing{sheet_index}.vml")
 }
 
-pub(crate) fn worksheet_vml_drawing_part_path(worksheet: &Worksheet, sheet_index: usize) -> String {
-    worksheet
-        .original_comment_vml_part_path
-        .clone()
-        .unwrap_or_else(|| vml_drawing_part_path(sheet_index))
+pub(crate) fn comment_part_paths(workbook: &Workbook) -> Vec<CommentPartPaths> {
+    // Reserve imported paths across all sheets before allocating either part.
+    // Comments and VML may have different numbers in the source workbook.
+    let mut used_paths: std::collections::BTreeSet<String> = workbook
+        .worksheets()
+        .iter()
+        .flat_map(|sheet| {
+            [
+                sheet.original_comments_part_path.clone(),
+                sheet.original_comment_vml_part_path.clone(),
+            ]
+            .into_iter()
+            .flatten()
+            .chain(sheet.control_parts.iter().map(|part| part.path.clone()))
+        })
+        .chain(
+            workbook
+                .preserved_package_parts
+                .iter()
+                .map(|part| part.path.clone()),
+        )
+        .collect();
+    let mut allocate = |original: &Option<String>, mut number, path: fn(usize) -> String| {
+        if let Some(path) = original {
+            return path.clone();
+        }
+        loop {
+            let candidate = path(number);
+            if used_paths.insert(candidate.clone()) {
+                return candidate;
+            }
+            number += 1;
+        }
+    };
+    workbook
+        .worksheets()
+        .iter()
+        .enumerate()
+        .map(|(index, sheet)| CommentPartPaths {
+            comments: allocate(
+                &sheet.original_comments_part_path,
+                index + 1,
+                comments_part_path,
+            ),
+            vml_drawing: allocate(
+                &sheet.original_comment_vml_part_path,
+                index + 1,
+                vml_drawing_part_path,
+            ),
+        })
+        .collect()
 }
 
 pub(crate) fn worksheet_legacy_drawing_xml(worksheet: &Worksheet) -> Option<String> {
-    if worksheet_uses_comments(worksheet) {
+    if worksheet_uses_comments(worksheet) || worksheet_has_vml_controls(worksheet) {
         Some(format!(
             r#"<legacyDrawing r:id="{}"/>"#,
             worksheet
@@ -53,41 +119,72 @@ pub(crate) fn worksheet_legacy_drawing_xml(worksheet: &Worksheet) -> Option<Stri
 
 pub(crate) fn comment_relationship_entries(
     worksheet: &Worksheet,
-    sheet_index: usize,
+    sheet_path: &str,
+    paths: &CommentPartPaths,
 ) -> Vec<String> {
-    if !worksheet_uses_comments(worksheet) {
-        return Vec::new();
-    }
-
-    vec![
-        format!(
+    let mut entries = Vec::new();
+    if worksheet_uses_comments(worksheet) {
+        entries.push(format!(
             r#"<Relationship Id="{}" Type="{COMMENTS_REL_TYPE}" Target="{}"/>"#,
             worksheet
                 .original_comments_relationship_id
                 .as_deref()
                 .unwrap_or("rIdComments"),
-            relationship_target_from(
-                "xl/worksheets/sheet.xml",
-                &worksheet_comments_part_path(worksheet, sheet_index),
-            )
-        ),
-        format!(
+            xml_escape(&relationship_target_from(sheet_path, &paths.comments))
+        ));
+    }
+    if worksheet_legacy_drawing_xml(worksheet).is_some() {
+        entries.push(format!(
             r#"<Relationship Id="{}" Type="{VML_DRAWING_REL_TYPE}" Target="{}"/>"#,
             worksheet
                 .original_comment_vml_relationship_id
                 .as_deref()
                 .unwrap_or("rIdCommentVml"),
-            relationship_target_from(
-                "xl/worksheets/sheet.xml",
-                &worksheet_vml_drawing_part_path(worksheet, sheet_index),
-            )
-        ),
-    ]
+            xml_escape(&relationship_target_from(sheet_path, &paths.vml_drawing))
+        ));
+    }
+    entries
+}
+
+fn original_comments_xml(worksheet: &Worksheet) -> Option<&str> {
+    if !worksheet_uses_comments(worksheet) {
+        return None;
+    }
+
+    // Box-only edits do not invalidate the imported rich text and its formatting.
+    if let Some(xml) = &worksheet.original_comments_xml {
+        if worksheet.comments.len() == worksheet.original_comments.len()
+            && worksheet
+                .comments
+                .iter()
+                .zip(&worksheet.original_comments)
+                .all(|(current, original)| {
+                    current.row == original.row
+                        && current.column == original.column
+                        && current.note == original.note
+                        && current.author == original.author
+                })
+        {
+            return Some(xml);
+        }
+    }
+    None
+}
+
+pub(crate) fn comment_related_parts(worksheet: &Worksheet) -> &[PreservedPackagePart] {
+    if !worksheet.comment_parts.is_empty() && original_comments_xml(worksheet).is_some() {
+        &worksheet.comment_parts
+    } else {
+        &[]
+    }
 }
 
 pub(crate) fn worksheet_comments_xml(worksheet: &Worksheet) -> Option<String> {
     if !worksheet_uses_comments(worksheet) {
         return None;
+    }
+    if let Some(xml) = original_comments_xml(worksheet) {
+        return Some(xml.to_owned());
     }
 
     let comments = ordered_comments(&worksheet.comments);
@@ -118,8 +215,29 @@ pub(crate) fn worksheet_comments_xml(worksheet: &Worksheet) -> Option<String> {
 }
 
 pub(crate) fn worksheet_vml_drawing_xml(worksheet: &Worksheet) -> Option<String> {
-    if !worksheet_uses_comments(worksheet) {
+    if !worksheet_uses_comments(worksheet) && !worksheet_has_vml_controls(worksheet) {
         return None;
+    }
+
+    // Text-only edits do not invalidate the imported position, anchor or shape styles.
+    if let Some(xml) = &worksheet.original_comment_vml_xml {
+        if worksheet.comments.len() == worksheet.original_comments.len()
+            && worksheet
+                .comments
+                .iter()
+                .zip(&worksheet.original_comments)
+                .all(|(current, original)| {
+                    current.row == original.row
+                        && current.column == original.column
+                        && current.width == original.width
+                        && current.height == original.height
+                        && current.left_to_corner == original.left_to_corner
+                        && current.top_to_corner == original.top_to_corner
+                        && current.visible == original.visible
+                })
+        {
+            return Some(xml.clone());
+        }
     }
 
     let comments = ordered_comments(&worksheet.comments);
@@ -127,13 +245,33 @@ pub(crate) fn worksheet_vml_drawing_xml(worksheet: &Worksheet) -> Option<String>
         r#"<?xml version="1.0" encoding="UTF-8"?><xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel"><o:shapelayout v:ext="edit"><o:idmap v:ext="edit" data="1"/></o:shapelayout><v:shapetype id="_x0000_t202" coordsize="21600,21600" o:spt="202" path="m,l,21600r21600,l21600,xe"><v:stroke joinstyle="miter"/><v:path gradientshapeok="t" o:connecttype="rect"/></v:shapetype>"#,
     );
 
+    let first_shape_id = if worksheet_has_vml_controls(worksheet) {
+        worksheet
+            .original_comment_vml_xml
+            .as_deref()
+            .and_then(|xml| roxmltree::Document::parse(xml).ok())
+            .map(|doc| {
+                doc.descendants()
+                    .flat_map(|node| node.attributes())
+                    .filter_map(|attr| attr.value().strip_prefix("_x0000_s"))
+                    .filter_map(|id| id.parse::<usize>().ok())
+                    .max()
+                    .unwrap_or(1024)
+                    + 1
+            })
+            .unwrap_or(1025)
+    } else {
+        1025
+    };
     for (index, comment) in comments.iter().enumerate() {
         let visibility = if comment.visible { "visible" } else { "hidden" };
         xml.push_str(&format!(
-            r##"<v:shape id="_x0000_s{}" type="#_x0000_t202" style="position:absolute;margin-left:59.25pt;margin-top:1.5pt;width:{}pt;height:{}pt;z-index:1;visibility:{}" fillcolor="#ffffe1" o:insetmode="auto"><v:fill color2="#ffffe1"/><v:shadow on="t" color="black" obscured="t"/><v:path o:connecttype="none"/><v:textbox style="mso-direction-alt:auto"><div style="text-align:left"></div></v:textbox><x:ClientData ObjectType="Note"><x:MoveWithCells/><x:SizeWithCells/><x:Row>{}</x:Row><x:Column>{}</x:Column>{}</x:ClientData></v:shape>"##,
-            1025 + index,
-            comment.width,
-            comment.height,
+            r##"<v:shape id="_x0000_s{}" type="#_x0000_t202" style="position:absolute;margin-left:{}pt;margin-top:{}pt;width:{}pt;height:{}pt;z-index:1;visibility:{}" fillcolor="#ffffe1" o:insetmode="auto"><v:fill color2="#ffffe1"/><v:shadow on="t" color="black" obscured="t"/><v:path o:connecttype="none"/><v:textbox style="mso-direction-alt:auto"><div style="text-align:left"></div></v:textbox><x:ClientData ObjectType="Note"><x:MoveWithCells/><x:SizeWithCells/><x:Row>{}</x:Row><x:Column>{}</x:Column>{}</x:ClientData></v:shape>"##,
+            first_shape_id + index,
+            comment.left_to_corner * 0.75,
+            comment.top_to_corner * 0.75,
+            comment.width * 0.75,
+            comment.height * 0.75,
             visibility,
             comment.row,
             comment.column,
@@ -142,7 +280,51 @@ pub(crate) fn worksheet_vml_drawing_xml(worksheet: &Worksheet) -> Option<String>
     }
 
     xml.push_str("</xml>");
+    if worksheet_has_vml_controls(worksheet) {
+        if let Some(original) = &worksheet.original_comment_vml_xml {
+            return merge_control_and_comment_vml(original, &xml).or(Some(xml));
+        }
+    }
     Some(xml)
+}
+
+fn merge_control_and_comment_vml(original: &str, generated: &str) -> Option<String> {
+    let original_doc = roxmltree::Document::parse(original).ok()?;
+    let generated_doc = roxmltree::Document::parse(generated).ok()?;
+    let mut preserved = original.to_string();
+    let mut note_ranges: Vec<_> = original_doc
+        .root_element()
+        .children()
+        .filter(|node| {
+            node.has_tag_name("shape")
+                && node
+                    .descendants()
+                    .any(|child| child.attribute("ObjectType") == Some("Note"))
+        })
+        .map(|node| node.range())
+        .collect();
+    note_ranges.sort_by_key(|range| range.start);
+    for range in note_ranges.into_iter().rev() {
+        preserved.replace_range(range, "");
+    }
+    let mut notes = String::new();
+    for node in generated_doc.root_element().children().filter(|node| {
+        node.has_tag_name("shape")
+            || (node.has_tag_name("shapetype")
+                && !original_doc
+                    .descendants()
+                    .any(|old| old.attribute("id") == node.attribute("id")))
+    }) {
+        // The original VML root may use different namespace prefixes.
+        let fragment = &generated[node.range()];
+        let name_end = fragment.find(' ')?;
+        notes.push_str(&fragment[..name_end]);
+        notes.push_str(r#" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel""#);
+        notes.push_str(&fragment[name_end..]);
+    }
+    let end = preserved.rfind("</")?;
+    preserved.insert_str(end, &notes);
+    Some(preserved)
 }
 
 pub(crate) fn load_comments_for_worksheet(
@@ -151,6 +333,9 @@ pub(crate) fn load_comments_for_worksheet(
     vml_xml: Option<&str>,
 ) -> Result<(), CellsError> {
     worksheet.comments.clear();
+    worksheet.original_comments.clear();
+    worksheet.original_comments_xml = None;
+    worksheet.original_comment_vml_xml = vml_xml.map(str::to_string);
     let Some(comments_xml) = comments_xml else {
         return Ok(());
     };
@@ -165,6 +350,11 @@ pub(crate) fn load_comments_for_worksheet(
 
     for node in doc.descendants().filter(|n| n.has_tag_name("comment")) {
         let reference = node.attribute("ref").unwrap_or_default();
+        // Some producers write a single-cell anchor as a degenerate range.
+        let reference = match reference.split_once(':') {
+            Some((start, end)) if start.eq_ignore_ascii_case(end) => start,
+            _ => reference,
+        };
         let (row, column) = parse_a1_address(reference)?;
         let author = node
             .attribute("authorId")
@@ -190,6 +380,10 @@ pub(crate) fn load_comments_for_worksheet(
     if let Some(vml_xml) = vml_xml {
         apply_vml_comment_state(&mut worksheet.comments, vml_xml)?;
     }
+
+    worksheet.original_comments_xml = Some(comments_xml.to_string());
+    worksheet.original_comment_vml_xml = vml_xml.map(str::to_string);
+    worksheet.original_comments = worksheet.comments.clone();
 
     Ok(())
 }
@@ -271,11 +465,17 @@ fn apply_vml_comment_state(comments: &mut [CommentData], vml_xml: &str) -> Resul
         };
 
         let style = shape.attribute("style").unwrap_or_default();
-        if let Some(width) = vml_style_dimension(style, "width") {
+        if let Some(width) = vml_style_dimension(style, "width").filter(|value| *value > 0.0) {
             comment.width = width;
         }
-        if let Some(height) = vml_style_dimension(style, "height") {
+        if let Some(height) = vml_style_dimension(style, "height").filter(|value| *value > 0.0) {
             comment.height = height;
+        }
+        if let Some(left) = vml_style_dimension(style, "margin-left") {
+            comment.left_to_corner = left;
+        }
+        if let Some(top) = vml_style_dimension(style, "margin-top") {
+            comment.top_to_corner = top;
         }
         comment.visible = client_data
             .descendants()
@@ -291,7 +491,20 @@ fn vml_style_dimension(style: &str, key: &str) -> Option<f64> {
         if name.trim() != key {
             return None;
         }
-        let value = value.trim().strip_suffix("pt").unwrap_or(value.trim());
-        value.parse::<f64>().ok()
+        // VML lengths use points, while the public comment API uses pixels at 96 DPI.
+        let value = value.trim();
+        let (number, scale) = [
+            ("pt", 96.0 / 72.0),
+            ("px", 1.0),
+            ("in", 96.0),
+            ("cm", 96.0 / 2.54),
+            ("mm", 96.0 / 25.4),
+            ("pc", 16.0),
+        ]
+        .into_iter()
+        .find_map(|(unit, scale)| value.strip_suffix(unit).map(|number| (number, scale)))
+        .unwrap_or((value, 96.0 / 72.0));
+        let pixels = number.trim().parse::<f64>().ok()? * scale;
+        pixels.is_finite().then_some(pixels)
     })
 }
