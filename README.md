@@ -1,10 +1,6 @@
 # Aspose.Cells FOSS for Rust
 
-<<<<<<< HEAD
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE.txt) [![Rust Edition](https://img.shields.io/badge/Rust-2024%20edition-orange.svg)](Cargo.toml)
-=======
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE.txt) [![Rust Edition](https://img.shields.io/badge/Rust-2021%20edition-orange.svg)](Cargo.toml)
->>>>>>> 1a6004af47b1ef15385f9d36d381a8172428cc7e
 
 [![Aspose.Cells FOSS for Rust](https://products.aspose.org/media/cells/rust/banner-readme.png)](https://products.aspose.org/cells/rust/)
 
@@ -16,12 +12,8 @@ programs with no proprietary runtime, no Microsoft Office installation, and no e
 Aspose dependency. The OOXML packaging — ZIP container, relationships, shared strings,
 styles, worksheet XML, and charts — is implemented from scratch on top of a small set of
 general-purpose crates: `zip` (package container), `roxmltree` (XML parsing), `chrono`
-<<<<<<< HEAD
 (date/time), `sha2` / `base64` / `getrandom` (protection hashing), and `office-crypto`
 (for workbooks encrypted with Excel's default password).
-=======
-(date/time), `sha2` / `base64` / `getrandom` (protection hashing), and `serde_json`.
->>>>>>> 1a6004af47b1ef15385f9d36d381a8172428cc7e
 
 ## Navigation
 
